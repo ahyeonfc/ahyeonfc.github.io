@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>비트핏 - 모션 리듬 운동</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b1020;color:#fff;overflow:hidden;
+    font-family:system-ui,-apple-system,"Noto Sans KR",sans-serif;touch-action:manipulation}
+  video{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+  canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+  .ov{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+    gap:14px;padding:20px;box-sizing:border-box;background:rgba(11,16,32,.93);text-align:center;overflow:auto}
+  .hidden{display:none}
+  h1{margin:0;font-size:34px;letter-spacing:1px}
+  h1 span{color:#5eead4}
+  p{margin:0;line-height:1.55;color:#cbd5e1;font-size:15px;max-width:520px}
+  .row{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+  button{font:inherit;font-size:17px;font-weight:700;padding:14px 20px;border:0;border-radius:14px;
+    background:#5eead4;color:#06281f;cursor:pointer}
+  button.sub{background:#334155;color:#fff}
+  #msg{color:#fbbf24;min-height:22px}
+  #big{font-size:54px;font-weight:800;color:#5eead4}
+  .stats{font-size:18px;color:#e2e8f0}
+</style>
+</head>
+<body>
+<video id="v" playsinline muted></video>
+<canvas id="c"></canvas>
+
+<div id="start" class="ov">
+  <h1>BEAT<span>FIT</span></h1>
+  <p>폰을 세워 두고 <b>전신이 보이게</b> 2~3m 뒤로 물러나세요.<br>
+     박자에 맞춰 화면에 나오는 자세를 따라 하면 됩니다.<br>
+     만세 · 스쿼트 · 왼팔 · 오른팔 · 팔 벌리기</p>
+  <div class="row">
+    <button id="bFront">전면 카메라로 시작</button>
+    <button id="bBack" class="sub">후면 카메라로 시작</button>
+  </div>
+  <p id="msg"></p>
+</div>
+
+<div id="result" class="ov hidden">
+  <h1>결과</h1>
+  <div id="big">0</div>
+  <p class="stats" id="stats"></p>
+  <div class="row">
+    <button id="bRetry">한 판 더</button>
+  </div>
+</div>
+
+<script type="module">
+import { PoseLandmarker, FilesetResolver } from
+  "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+const MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
+const WASM  = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+
+const BPM = 100, BEAT = 60 / BPM;
+const LAT = 0.10;          // 카메라+추론 지연 보정(초)
+const WIN = 0.45, PERF = 0.2;
+const POSES = ["up", "squat", "left", "right", "tpose"];
+const NAMES = { up: "만세", squat: "스쿼트", left: "왼팔 들기", right: "오른팔 들기", tpose: "팔 벌리기" };
+
+const $ = id => document.getElementById(id);
+const video = $("v"), canvas = $("c"), ctx = canvas.getContext("2d");
+const msg = $("msg");
+
+let W = 0, H = 0, vw = 640, vh = 480;
+let landmarker = null, ac = null, master = null, noiseBuf = null;
+let state = "menu";
+let lm = null, flags = {}, full = false, thighNow = 0;
+let base = null, calibT = 0, calibSum = 0, calibN = 0;
+let T0 = 0, nextBeat = 0, endBeat = 0, targets = [];
+let score = 0, combo = 0, maxCombo = 0, cnt = { p: 0, g: 0, m: 0 };
+let flash = { text: "", color: "#fff", t: -9 };
+let lastVT = -1, lastFrame = 0;
+
+function resize() {
+  const d = Math.min(window.devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  canvas.width = W * d; canvas.height = H * d;
+  ctx.setTransform(d, 0, 0, d, 0, 0);
+}
+addEventListener("resize", resize); resize();
+
+/* ---------- 시작 ---------- */
+async function begin(facing) {
+  try {
+    msg.textContent = "카메라 여는 중…";
+    if (!ac) {
+      ac = new (window.AudioContext || window.webkitAudioContext)();
+      master = ac.createGain(); master.gain.value = 0.7; master.connect(ac.destination);
+      noiseBuf = ac.createBuffer(1, ac.sampleRate * 0.2, ac.sampleRate);
+      const d = noiseBuf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    }
+    await ac.resume();
+    document.documentElement.requestFullscreen?.().catch(() => {});
+    try { await screen.orientation?.lock?.("landscape"); } catch (e) {}
+    try { await navigator.wakeLock?.request("screen"); } catch (e) {}
+
+    if (!navigator.mediaDevices?.getUserMedia)
+      throw new Error("이 주소에서는 카메라를 쓸 수 없어요 (https 주소 필요)");
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: facing, width: { ideal: 640 }, height: { ideal: 480 } }
+    });
+    video.srcObject = stream;
+    await video.play();
+    vw = video.videoWidth || 640; vh = video.videoHeight || 480;
+
+    if (!landmarker) {
+      msg.textContent = "AI 모델 불러오는 중… (처음 한 번만 몇 초 걸려요)";
+      const vision = await FilesetResolver.forVisionTasks(WASM);
+      const make = delegate => PoseLandmarker.createFromOptions(vision, {
+        baseOptions: { modelAssetPath: MODEL, delegate },
+        runningMode: "VIDEO", numPoses: 1
+      });
+      try { landmarker = await make("GPU"); }
+      catch (e) { landmarker = await make("CPU"); }
+    }
+    $("start").classList.add("hidden");
+    startCalib();
+  } catch (e) {
+    console.error(e);
+    msg.textContent = "시작 실패: " + (e.message || e);
+  }
+}
+$("bFront").onclick = () => begin("user");
+$("bBack").onclick = () => begin("environment");
+$("bRetry").onclick = () => { $("result").classList.add("hidden"); ac.resume(); startCalib(); };
+
+function startCalib() {
+  state = "calib"; base = null; calibT = 0; calibSum = 0; calibN = 0;
+}
+
+function startGame() {
+  score = 0; combo = 0; maxCombo = 0; cnt = { p: 0, g: 0, m: 0 };
+  T0 = ac.currentTime + 0.15; nextBeat = 0;
+  targets = [];
+  let beat = 8, prev = "";
+  const add = gap => {
+    let p; do { p = POSES[Math.floor(Math.random() * POSES.length)]; } while (p === prev);
+    prev = p; targets.push({ t: T0 + beat * BEAT, beat, pose: p, gap: gap * BEAT, done: false, early: false });
+    beat += gap;
+  };
+  for (let i = 0; i < 10; i++) add(4);
+  for (let i = 0; i < 16; i++) add(2);
+  endBeat = beat + 2;
+  state = "play";
+}
+
+/* ---------- 소리 ---------- */
+function env(t, peak, dur) {
+  const g = ac.createGain();
+  g.gain.setValueAtTime(peak, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  g.connect(master); return g;
+}
+function kick(t) {
+  const o = ac.createOscillator(); o.type = "sine";
+  o.frequency.setValueAtTime(150, t); o.frequency.exponentialRampToValueAtTime(45, t + 0.12);
+  o.connect(env(t, 0.9, 0.18)); o.start(t); o.stop(t + 0.2);
+}
+function noise(t, peak, dur, hp) {
+  const s = ac.createBufferSource(); s.buffer = noiseBuf;
+  const f = ac.createBiquadFilter(); f.type = "highpass"; f.frequency.value = hp;
+  s.connect(f); f.connect(env(t, peak, dur)); s.start(t); s.stop(t + dur + 0.02);
+}
+function tone(t, freq, dur, peak, type) {
+  const o = ac.createOscillator(); o.type = type || "triangle"; o.frequency.value = freq;
+  o.connect(env(t, peak, dur)); o.start(t); o.stop(t + dur + 0.02);
+}
+const BASS = [55, 55, 65.4, 49, 55, 55, 73.4, 65.4];
+const LEAD = [440, 523.3, 659.3, 523.3, 587.3, 523.3, 440, 392];
+function scheduleBeats() {
+  while (nextBeat < endBeat && T0 + nextBeat * BEAT < ac.currentTime + 0.25) {
+    const t = T0 + nextBeat * BEAT, b = nextBeat;
+    kick(t);
+    noise(t + BEAT / 2, 0.15, 0.04, 7000);
+    tone(t, BASS[b % 8], 0.25, 0.35);
+    if (b >= 8) tone(t + BEAT / 2, LEAD[b % 8], 0.12, 0.08, "square");
+    if (b < 8 && b >= 4) tone(t, 880, 0.1, 0.25, "square");
+    if (targets.some(g => g.beat === b)) noise(t, 0.45, 0.12, 1500);
+    nextBeat++;
+  }
+}
+function blip(good) {
+  const t = ac.currentTime;
+  if (good === 2) { tone(t, 1046, 0.1, 0.25, "sine"); tone(t + 0.06, 1568, 0.14, 0.25, "sine"); }
+  else if (good === 1) tone(t, 784, 0.12, 0.2, "sine");
+  else tone(t, 140, 0.2, 0.25, "sawtooth");
+}
+
+/* ---------- 자세 분석 ---------- */
+function analyze() {
+  flags = {}; full = false;
+  if (!lm) return;
+  const P = i => ({ x: lm[i].x * vw, y: lm[i].y * vh, v: lm[i].visibility ?? 1 });
+  const nose = P(0), ls = P(11), rs = P(12), lw = P(15), rw = P(16),
+        lh = P(23), rh = P(24), lk = P(25), rk = P(26), la = P(27), ra = P(28);
+  const shY = (ls.y + rs.y) / 2, hipY = (lh.y + rh.y) / 2, kneeY = (lk.y + rk.y) / 2;
+  const torso = Math.max(hipY - shY, 1);
+  thighNow = kneeY - hipY;
+  full = [ls, rs, lh, rh, lk, rk, la, ra].every(p => p.v > 0.5 && p.y > 0 && p.y < vh && p.x > 0 && p.x < vw);
+  const lUp = lw.v > 0.3 && lw.y < nose.y, rUp = rw.v > 0.3 && rw.y < nose.y;
+  flags.up = lUp && rUp;
+  flags.left = lUp && !rUp;
+  flags.right = rUp && !lUp;
+  const lvl = p => Math.abs(p.y - shY) < 0.45 * torso;
+  flags.tpose = !lUp && !rUp && lvl(lw) && lvl(rw) &&
+    Math.abs(lw.x - ls.x) > 0.7 * torso && Math.abs(rw.x - rs.x) > 0.7 * torso;
+  flags.squat = !!base && thighNow < 0.62 * base;
+}
+
+/* ---------- 판정 ---------- */
+function judge(tg, kind) {
+  tg.done = true;
+  if (kind === 2) { cnt.p++; combo++; score += 100 + combo * 5; flash = { text: "PERFECT", color: "#5eead4", t: ac.currentTime }; }
+  else if (kind === 1) { cnt.g++; combo++; score += 50 + combo * 2; flash = { text: "GOOD", color: "#fbbf24", t: ac.currentTime }; }
+  else { cnt.m++; combo = 0; flash = { text: "MISS", color: "#f87171", t: ac.currentTime }; }
+  maxCombo = Math.max(maxCombo, combo);
+  blip(kind);
+}
+function updatePlay() {
+  scheduleBeats();
+  const now = ac.currentTime;
+  const tg = targets.find(g => !g.done);
+  if (tg) {
+    const dt = (now - LAT) - tg.t, sat = !!flags[tg.pose];
+    if (dt >= -WIN && dt < -PERF) { if (sat) tg.early = true; }
+    else if (dt >= -PERF && dt <= PERF) { if (sat) judge(tg, 2); }
+    else if (dt > PERF && dt <= WIN) { if (sat) judge(tg, 1); }
+    else if (dt > WIN) judge(tg, tg.early ? 1 : 0);
+  }
+  if (now > T0 + endBeat * BEAT + 0.3) finish();
+}
+function finish() {
+  state = "result";
+  const total = targets.length, acc = Math.round((cnt.p + cnt.g * 0.5) / total * 100);
+  const rank = acc >= 90 ? "S" : acc >= 75 ? "A" : acc >= 55 ? "B" : "C";
+  $("big").textContent = rank + " · " + score + "점";
+  $("stats").innerHTML = `PERFECT ${cnt.p} · GOOD ${cnt.g} · MISS ${cnt.m}<br>최대 콤보 ${maxCombo} · 정확도 ${acc}%`;
+  $("result").classList.remove("hidden");
+}
+function updateCalib(dtFrame) {
+  if (full && !flags.up && thighNow > 0) {
+    calibT += dtFrame; calibSum += thighNow; calibN++;
+    if (calibT > 1.5) { base = calibSum / calibN; startGame(); }
+  } else { calibT = 0; calibSum = 0; calibN = 0; }
+}
+
+/* ---------- 그리기 ---------- */
+let sc = 1, ox = 0, oy = 0;
+const SX = x => ox + (vw - x * vw) * sc, SY = y => oy + y * vh * sc;   // 거울 모드
+const BONES = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28]];
+
+function drawIcon(pose, x, y, s, color) {
+  ctx.save(); ctx.translate(x, y); ctx.strokeStyle = color; ctx.fillStyle = color;
+  ctx.lineWidth = s * 0.09; ctx.lineCap = "round"; ctx.lineJoin = "round";
+  const sq = pose === "squat", dy = sq ? s * 0.22 : 0;
+  const L = (a, b, c, d) => { ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(c, d); ctx.stroke(); };
+  ctx.beginPath(); ctx.arc(0, -s * 0.62 + dy, s * 0.13, 0, 7); ctx.fill();
+  L(0, -s * 0.45 + dy, 0, s * 0.05 + dy);
+  const shY = -s * 0.38 + dy;
+  const arm = (side, mode) => {
+    if (mode === "up") L(0, shY, side * s * 0.22, shY - s * 0.42);
+    else if (mode === "side") L(0, shY, side * s * 0.5, shY);
+    else if (mode === "fwd") L(0, shY, side * s * 0.34, shY + s * 0.05);
+    else L(0, shY, side * s * 0.2, shY + s * 0.36);
+  };
+  // 거울 화면: 내 왼팔 = 화면 왼쪽
+  const lm_ = pose === "up" || pose === "left" ? "up" : pose === "tpose" ? "side" : sq ? "fwd" : "down";
+  const rm_ = pose === "up" || pose === "right" ? "up" : pose === "tpose" ? "side" : sq ? "fwd" : "down";
+  arm(-1, lm_); arm(1, rm_);
+  const hipY = s * 0.05 + dy;
+  if (sq) {
+    for (const d of [-1, 1]) { ctx.beginPath(); ctx.moveTo(0, hipY); ctx.lineTo(d * s * 0.3, hipY + s * 0.08);
+      ctx.lineTo(d * s * 0.22, s * 0.7); ctx.stroke(); }
+  } else { L(0, hipY, -s * 0.18, s * 0.7); L(0, hipY, s * 0.18, s * 0.7); }
+  ctx.restore();
+}
+function text(t, x, y, size, color, align) {
+  ctx.font = `800 ${size}px system-ui,sans-serif`; ctx.textAlign = align || "center"; ctx.textBaseline = "middle";
+  ctx.lineWidth = size * 0.14; ctx.strokeStyle = "rgba(0,0,0,.65)"; ctx.strokeText(t, x, y);
+  ctx.fillStyle = color || "#fff"; ctx.fillText(t, x, y);
+}
+
+function draw() {
+  ctx.fillStyle = "#0b1020"; ctx.fillRect(0, 0, W, H);
+  if (state === "menu") return;
+  sc = Math.min(W / vw, H / vh); ox = (W - vw * sc) / 2; oy = (H - vh * sc) / 2;
+  ctx.save(); ctx.translate(ox + vw * sc, oy); ctx.scale(-sc, sc);
+  ctx.globalAlpha = 0.55; ctx.drawImage(video, 0, 0, vw, vh); ctx.restore(); ctx.globalAlpha = 1;
+
+  if (lm) {
+    ctx.strokeStyle = "#5eead4"; ctx.lineWidth = Math.max(3, H * 0.008); ctx.lineCap = "round";
+    for (const [a, b] of BONES) {
+      if ((lm[a].visibility ?? 1) < 0.4 || (lm[b].visibility ?? 1) < 0.4) continue;
+      ctx.beginPath(); ctx.moveTo(SX(lm[a].x), SY(lm[a].y)); ctx.lineTo(SX(lm[b].x), SY(lm[b].y)); ctx.stroke();
+    }
+    ctx.fillStyle = "#fff";
+    for (const i of [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28]) {
+      if ((lm[i].visibility ?? 1) < 0.4) continue;
+      ctx.beginPath(); ctx.arc(SX(lm[i].x), SY(lm[i].y), Math.max(4, H * 0.01), 0, 7); ctx.fill();
+    }
+  }
+  const u = Math.min(W, H);
+
+  if (state === "calib") {
+    text(full ? "좋아요! 그대로 서 계세요" : "전신(어깨~발목)이 보이게 물러나세요", W / 2, H * 0.14, u * 0.06, full ? "#5eead4" : "#fbbf24");
+    const bw = W * 0.5, p = Math.min(calibT / 1.5, 1);
+    ctx.fillStyle = "rgba(255,255,255,.2)"; ctx.fillRect((W - bw) / 2, H * 0.22, bw, 10);
+    ctx.fillStyle = "#5eead4"; ctx.fillRect((W - bw) / 2, H * 0.22, bw * p, 10);
+    return;
+  }
+  if (state !== "play") return;
+
+  const now = ac.currentTime, beatF = (now - T0) / BEAT;
+  text(String(score), 18, u * 0.07, u * 0.07, "#fff", "left");
+  if (combo > 1) text(combo + " COMBO", W - 18, u * 0.07, u * 0.055, "#fbbf24", "right");
+
+  if (beatF < 8) {
+    const n = beatF < 4 ? "준비!" : beatF < 7 ? String(7 - Math.floor(beatF)) : "GO!";
+    text(n, W / 2, H * 0.45, u * 0.22, "#5eead4");
+  }
+  const idx = targets.findIndex(g => !g.done);
+  if (idx >= 0) {
+    const tg = targets[idx], cx = W / 2, cy = H * 0.26, R = u * 0.15;
+    const remain = tg.t - (now - LAT), k = Math.max(0, Math.min(1, remain / tg.gap));
+    ctx.fillStyle = "rgba(11,16,32,.72)"; ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.fill();
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.stroke();
+    ctx.strokeStyle = k < 0.2 ? "#5eead4" : "#fbbf24"; ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.arc(cx, cy, R * (1 + k * 1.3), 0, 7); ctx.stroke();
+    drawIcon(tg.pose, cx, cy, R * 1.15, flags[tg.pose] ? "#5eead4" : "#fff");
+    text(NAMES[tg.pose], cx, cy + R + u * 0.055, u * 0.065, "#fff");
+    const nx = targets[idx + 1];
+    if (nx) {
+      const r2 = u * 0.07, x2 = cx + R + r2 * 2.4;
+      ctx.fillStyle = "rgba(11,16,32,.6)"; ctx.beginPath(); ctx.arc(x2, cy, r2, 0, 7); ctx.fill();
+      drawIcon(nx.pose, x2, cy, r2 * 1.1, "#94a3b8");
+      text("다음", x2, cy - r2 - u * 0.025, u * 0.032, "#94a3b8");
+    }
+  }
+  const ft = now - flash.t;
+  if (ft < 0.6) { ctx.globalAlpha = 1 - ft / 0.6; text(flash.text, W / 2, H * 0.62 - ft * 40, u * 0.13, flash.color); ctx.globalAlpha = 1; }
+  if (!full) text("화면 밖으로 나갔어요", W / 2, H * 0.92, u * 0.045, "#f87171");
+}
+
+/* ---------- 메인 루프 ---------- */
+function loop(ts) {
+  const dtFrame = Math.min((ts - lastFrame) / 1000, 0.1); lastFrame = ts;
+  if (landmarker && video.readyState >= 2 && video.currentTime !== lastVT && state !== "menu") {
+    lastVT = video.currentTime;
+    try {
+      const r = landmarker.detectForVideo(video, performance.now());
+      lm = r.landmarks && r.landmarks[0] ? r.landmarks[0] : null;
+    } catch (e) { lm = null; }
+    analyze();
+  }
+  if (state === "calib") updateCalib(dtFrame);
+  else if (state === "play") updatePlay();
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
