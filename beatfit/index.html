@@ -70,7 +70,8 @@ let W = 0, H = 0, vw = 640, vh = 480;
 let landmarker = null, ac = null, master = null, noiseBuf = null;
 let state = "menu";
 let lm = null, flags = {}, full = false, thighNow = 0;
-let base = null, calibT = 0, calibSum = 0, calibN = 0;
+let base = null, calibT = 0, calibN = 0, cs = null;
+let baseTorso = 0, baseHip = null, baseAnkle = 0, torsoNow = 0, hipNow = null, ankleNow = 0, fx = [];
 let T0 = 0, nextBeat = 0, endBeat = 0, targets = [];
 let score = 0, combo = 0, maxCombo = 0, cnt = { p: 0, g: 0, m: 0 };
 let flash = { text: "", color: "#fff", t: -9 };
@@ -135,11 +136,11 @@ $("bBack").onclick = () => begin("environment");
 $("bRetry").onclick = () => { $("result").classList.add("hidden"); ac.resume(); startCalib(); };
 
 function startCalib() {
-  state = "calib"; base = null; calibT = 0; calibSum = 0; calibN = 0;
+  state = "calib"; base = null; calibT = 0; calibN = 0; cs = { th: 0, to: 0, hx: 0, hy: 0, an: 0 };
 }
 
 function startGame() {
-  score = 0; combo = 0; maxCombo = 0; cnt = { p: 0, g: 0, m: 0 };
+  score = 0; combo = 0; maxCombo = 0; cnt = { p: 0, g: 0, m: 0 }; fx = [];
   T0 = ac.currentTime + 0.15; nextBeat = 0;
   targets = [];
   let beat = 8, prev = "";
@@ -206,6 +207,7 @@ function analyze() {
   const shY = (ls.y + rs.y) / 2, hipY = (lh.y + rh.y) / 2, kneeY = (lk.y + rk.y) / 2;
   const torso = Math.max(hipY - shY, 1);
   thighNow = kneeY - hipY;
+  torsoNow = torso; hipNow = { x: (lh.x + rh.x) / 2, y: hipY }; ankleNow = (la.y + ra.y) / 2;
   full = [ls, rs, lh, rh, lk, rk, la, ra].every(p => p.v > 0.4 && p.y > 0 && p.y < vh && p.x > 0 && p.x < vw);
   const lUp = lw.v > 0.3 && lw.y < nose.y, rUp = rw.v > 0.3 && rw.y < nose.y;
   flags.up = lUp && rUp;
@@ -220,6 +222,7 @@ function analyze() {
 /* ---------- 판정 ---------- */
 function judge(tg, kind) {
   tg.done = true;
+  fx.push({ t: ac.currentTime, kind, pose: tg.pose, x: monsterX(tg, ac.currentTime) });
   if (kind === 2) { cnt.p++; combo++; score += 100 + combo * 5; flash = { text: "PERFECT", color: "#5eead4", t: ac.currentTime }; }
   else if (kind === 1) { cnt.g++; combo++; score += 50 + combo * 2; flash = { text: "GOOD", color: "#fbbf24", t: ac.currentTime }; }
   else { cnt.m++; combo = 0; flash = { text: "MISS", color: "#f87171", t: ac.currentTime }; }
@@ -249,9 +252,14 @@ function finish() {
 }
 function updateCalib(dtFrame) {
   if (full && !flags.up && thighNow > 0) {
-    calibT += dtFrame; calibSum += thighNow; calibN++;
-    if (calibT > 1.5) { base = calibSum / calibN; startGame(); }
-  } else { calibT = 0; calibSum = 0; calibN = 0; }
+    calibT += dtFrame; calibN++;
+    cs.th += thighNow; cs.to += torsoNow; cs.hx += hipNow.x; cs.hy += hipNow.y; cs.an += ankleNow;
+    if (calibT > 1.5) {
+      base = cs.th / calibN; baseTorso = cs.to / calibN; baseAnkle = cs.an / calibN;
+      baseHip = { x: cs.hx / calibN, y: cs.hy / calibN };
+      startGame();
+    }
+  } else { calibT = 0; calibN = 0; cs = { th: 0, to: 0, hx: 0, hy: 0, an: 0 }; }
 }
 
 /* ---------- 그리기 ---------- */
@@ -290,66 +298,170 @@ function text(t, x, y, size, color, align) {
   ctx.fillStyle = color || "#fff"; ctx.fillText(t, x, y);
 }
 
+const COLORS = { up: "#f472b6", squat: "#60a5fa", left: "#fbbf24", right: "#34d399", tpose: "#c084fc" };
+const dot = (p, r) => { ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, 7); ctx.fill(); };
+
+function drawCamera() {
+  sc = Math.min(W / vw, H / vh); ox = (W - vw * sc) / 2; oy = (H - vh * sc) / 2;
+  ctx.save(); ctx.translate(ox + vw * sc, oy); ctx.scale(-sc, sc);
+  ctx.globalAlpha = 0.6; ctx.drawImage(video, 0, 0, vw, vh); ctx.restore(); ctx.globalAlpha = 1;
+  if (!lm) return;
+  ctx.strokeStyle = "#5eead4"; ctx.lineWidth = Math.max(3, H * 0.008); ctx.lineCap = "round";
+  for (const [a, b] of BONES) {
+    if ((lm[a].visibility ?? 1) < 0.4 || (lm[b].visibility ?? 1) < 0.4) continue;
+    ctx.beginPath(); ctx.moveTo(SX(lm[a].x), SY(lm[a].y)); ctx.lineTo(SX(lm[b].x), SY(lm[b].y)); ctx.stroke();
+  }
+}
+
+function drawScene(now) {
+  const gy = H * 0.8, beatF = (now - T0) / BEAT, pulse = 1 - (beatF - Math.floor(beatF));
+  const g = ctx.createLinearGradient(0, 0, 0, gy);
+  g.addColorStop(0, "#1e1b4b"); g.addColorStop(0.6, "#7c3aed"); g.addColorStop(1, "#fb923c");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = "rgba(255,255,255,.7)";
+  for (let i = 0; i < 30; i++) dot({ x: (i * 97.3 % 1) * W + (i * 131) % W, y: ((i * 53) % 100) / 100 * gy * 0.5 }, 1.5);
+  ctx.fillStyle = "rgba(253,224,71,.95)"; dot({ x: W * 0.78, y: gy - H * 0.14 }, H * 0.12 * (1 + 0.06 * pulse));
+  for (const [amp, spd, col] of [[0.16, 10, "#4c1d95"], [0.09, 28, "#312e81"]]) {
+    ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(0, gy);
+    for (let x = 0; x <= W + 1; x += W / 48) {
+      const wx = x + now * spd;
+      ctx.lineTo(x, gy - H * amp * (0.55 + 0.3 * Math.sin(wx * 0.011) + 0.15 * Math.sin(wx * 0.029)));
+    }
+    ctx.lineTo(W, gy); ctx.fill();
+  }
+  ctx.fillStyle = "#14532d"; ctx.fillRect(0, gy, W, H - gy);
+  ctx.fillStyle = "#166534";
+  const sp = W / 5, off = (now * W * 0.35) % sp, sk = H * 0.12;
+  for (let x = -off; x < W + sk; x += sp) {
+    ctx.beginPath(); ctx.moveTo(x, gy); ctx.lineTo(x + sp * 0.5, gy);
+    ctx.lineTo(x + sp * 0.5 - sk, H); ctx.lineTo(x - sk, H); ctx.fill();
+  }
+  return gy;
+}
+
+function drawAvatar(gy) {
+  if (!lm || !baseTorso) return;
+  const k = (H * 0.2) / baseTorso, ax = W * 0.28, ay = gy - (baseAnkle - baseHip.y) * k;
+  const A = i => ({ x: ax - (lm[i].x * vw - baseHip.x) * k, y: ay + (lm[i].y * vh - baseHip.y) * k });
+  const lw = H * 0.05;
+  ctx.fillStyle = "rgba(0,0,0,.3)"; ctx.beginPath(); ctx.ellipse(ax, gy + H * 0.012, H * 0.12, H * 0.022, 0, 0, 7); ctx.fill();
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
+  const limb = (a, b, c, col, w) => {
+    const p = A(a), q = A(b), r = A(c); ctx.strokeStyle = col; ctx.lineWidth = w;
+    ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.lineTo(r.x, r.y); ctx.stroke();
+  };
+  limb(23, 25, 27, "#1d4ed8", lw); limb(24, 26, 28, "#1d4ed8", lw);
+  ctx.fillStyle = "#facc15"; dot(A(27), lw * 0.7); dot(A(28), lw * 0.7);
+  const s1 = A(11), s2 = A(12), h1 = A(23), h2 = A(24);
+  ctx.fillStyle = "#f97316"; ctx.strokeStyle = "#f97316"; ctx.lineWidth = lw;
+  ctx.beginPath(); ctx.moveTo(s1.x, s1.y); ctx.lineTo(s2.x, s2.y); ctx.lineTo(h2.x, h2.y); ctx.lineTo(h1.x, h1.y);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+  limb(11, 13, 15, "#fdba74", lw * 0.85); limb(12, 14, 16, "#fdba74", lw * 0.85);
+  ctx.fillStyle = "#fff"; dot(A(15), lw * 0.65); dot(A(16), lw * 0.65);
+  const n = A(0), r = H * 0.065;
+  ctx.fillStyle = "#fde68a"; dot(n, r);
+  ctx.fillStyle = "#ef4444"; ctx.fillRect(n.x - r, n.y - r * 0.62, r * 2, r * 0.3);
+  ctx.fillStyle = "#1f2937"; dot({ x: n.x + r * 0.2, y: n.y }, r * 0.12); dot({ x: n.x + r * 0.62, y: n.y }, r * 0.12);
+}
+
+function monsterX(tg, now) {
+  const k = Math.max(0, Math.min(1.2, (tg.t - (now - LAT)) / tg.gap));
+  return W * 0.62 + W * 0.6 * k;
+}
+function drawMonster(tg, now, gy) {
+  const s = H * 0.13, x = monsterX(tg, now);
+  if (x > W + s * 2) return;
+  const bob = Math.abs(Math.sin((now - T0) / BEAT * Math.PI)) * s * 0.25, y = gy - s - bob, col = COLORS[tg.pose];
+  ctx.fillStyle = "rgba(0,0,0,.3)"; ctx.beginPath(); ctx.ellipse(x, gy + H * 0.012, s * 0.9, s * 0.18, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = col;
+  ctx.beginPath(); ctx.moveTo(x - s * 0.6, y - s * 0.6); ctx.lineTo(x - s * 0.85, y - s * 1.4); ctx.lineTo(x - s * 0.15, y - s * 0.9); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(x + s * 0.6, y - s * 0.6); ctx.lineTo(x + s * 0.85, y - s * 1.4); ctx.lineTo(x + s * 0.15, y - s * 0.9); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(x, y, s, s * 0.95, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = "#fff"; dot({ x: x - s * 0.38, y: y - s * 0.15 }, s * 0.26); dot({ x: x + s * 0.2, y: y - s * 0.15 }, s * 0.26);
+  ctx.fillStyle = "#111"; dot({ x: x - s * 0.46, y: y - s * 0.12 }, s * 0.12); dot({ x: x + s * 0.12, y: y - s * 0.12 }, s * 0.12);
+  ctx.strokeStyle = "#111"; ctx.lineWidth = s * 0.08; ctx.beginPath(); ctx.arc(x - s * 0.1, y + s * 0.6, s * 0.3, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
+  const by = y - s * 2.15, br = s * 0.62;
+  ctx.fillStyle = "#fff"; dot({ x, y: by }, br);
+  ctx.beginPath(); ctx.moveTo(x - br * 0.3, by + br * 0.85); ctx.lineTo(x, by + br * 1.4); ctx.lineTo(x + br * 0.3, by + br * 0.85); ctx.fill();
+  drawIcon(tg.pose, x, by, br * 1.15, "#1f2937");
+}
+
+function drawFx(now, gy) {
+  fx = fx.filter(f => now - f.t < 0.6);
+  for (const f of fx) {
+    const a = now - f.t;
+    if (f.kind > 0) {
+      const mx = f.x, my = gy - H * 0.13;
+      if (a < 0.15) {
+        ctx.strokeStyle = "rgba(254,240,138," + (1 - a / 0.15) + ")"; ctx.lineWidth = H * 0.03; ctx.lineCap = "round";
+        ctx.beginPath(); ctx.moveTo(W * 0.34, gy - H * 0.3); ctx.lineTo(mx, my); ctx.stroke();
+      }
+      ctx.globalAlpha = 1 - a / 0.6; ctx.fillStyle = COLORS[f.pose];
+      for (let i = 0; i < 14; i++) {
+        const ang = i * 0.449 * 2, d = a * H * (0.35 + (i % 4) * 0.12);
+        dot({ x: mx + Math.cos(ang) * d, y: my + Math.sin(ang) * d + a * a * H * 0.5 }, H * 0.018 * (1 + (i % 3) * 0.5));
+      }
+      ctx.globalAlpha = 1;
+    } else if (a < 0.4) {
+      ctx.fillStyle = "rgba(239,68,68," + 0.35 * (1 - a / 0.4) + ")"; ctx.fillRect(0, 0, W, H);
+    }
+  }
+}
+
 function draw() {
   ctx.fillStyle = "#0b1020"; ctx.fillRect(0, 0, W, H);
   if (state === "menu") return;
-  sc = Math.min(W / vw, H / vh); ox = (W - vw * sc) / 2; oy = (H - vh * sc) / 2;
-  ctx.save(); ctx.translate(ox + vw * sc, oy); ctx.scale(-sc, sc);
-  ctx.globalAlpha = 0.55; ctx.drawImage(video, 0, 0, vw, vh); ctx.restore(); ctx.globalAlpha = 1;
-
-  if (lm) {
-    ctx.strokeStyle = "#5eead4"; ctx.lineWidth = Math.max(3, H * 0.008); ctx.lineCap = "round";
-    for (const [a, b] of BONES) {
-      if ((lm[a].visibility ?? 1) < 0.4 || (lm[b].visibility ?? 1) < 0.4) continue;
-      ctx.beginPath(); ctx.moveTo(SX(lm[a].x), SY(lm[a].y)); ctx.lineTo(SX(lm[b].x), SY(lm[b].y)); ctx.stroke();
-    }
-    ctx.fillStyle = "#fff";
-    for (const i of [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28]) {
-      if ((lm[i].visibility ?? 1) < 0.4) continue;
-      ctx.beginPath(); ctx.arc(SX(lm[i].x), SY(lm[i].y), Math.max(4, H * 0.01), 0, 7); ctx.fill();
-    }
-  }
   const u = Math.min(W, H);
-  text(`${vw}x${vh} · ${fps}fps · ${delegateName} · ${lm ? "사람 감지" : "사람 없음"}`, 12, H - 14, Math.max(12, u * 0.03), "#94a3b8", "left");
+  const dbg = () => text(`${vw}x${vh} · ${fps}fps · ${delegateName} · ${lm ? "사람 감지" : "사람 없음"}`,
+    12, H - 14, Math.max(12, u * 0.03), "#cbd5e1", "left");
 
   if (state === "calib") {
+    drawCamera();
     text(full ? "좋아요! 그대로 서 계세요" : "전신(어깨~발목)이 보이게 물러나세요", W / 2, H * 0.14, u * 0.06, full ? "#5eead4" : "#fbbf24");
     const bw = W * 0.5, p = Math.min(calibT / 1.5, 1);
     ctx.fillStyle = "rgba(255,255,255,.2)"; ctx.fillRect((W - bw) / 2, H * 0.22, bw, 10);
     ctx.fillStyle = "#5eead4"; ctx.fillRect((W - bw) / 2, H * 0.22, bw * p, 10);
-    return;
+    dbg(); return;
   }
-  if (state !== "play") return;
+  if (state !== "play") { drawCamera(); return; }
 
   const now = ac.currentTime, beatF = (now - T0) / BEAT;
-  text(String(score), 18, u * 0.07, u * 0.07, "#fff", "left");
-  if (combo > 1) text(combo + " COMBO", W - 18, u * 0.07, u * 0.055, "#fbbf24", "right");
+  const gy = drawScene(now);
+  ctx.strokeStyle = "rgba(255,255,255,.55)"; ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.ellipse(W * 0.62, gy + H * 0.012, H * 0.14, H * 0.03, 0, 0, 7); ctx.stroke();
 
-  if (beatF < 8) {
-    const n = beatF < 4 ? "준비!" : beatF < 7 ? String(7 - Math.floor(beatF)) : "GO!";
-    text(n, W / 2, H * 0.45, u * 0.22, "#5eead4");
-  }
   const idx = targets.findIndex(g => !g.done);
   if (idx >= 0) {
-    const tg = targets[idx], cx = W / 2, cy = H * 0.26, R = u * 0.15;
-    const remain = tg.t - (now - LAT), k = Math.max(0, Math.min(1, remain / tg.gap));
-    ctx.fillStyle = "rgba(11,16,32,.72)"; ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.fill();
+    if (targets[idx + 1]) drawMonster(targets[idx + 1], now, gy);
+    drawMonster(targets[idx], now, gy);
+  }
+  drawAvatar(gy);
+  drawFx(now, gy);
+
+  text(String(score), 18, u * 0.07, u * 0.07, "#fff", "left");
+  if (combo > 1) text(combo + " COMBO", W - 18, u * 0.07, u * 0.055, "#fbbf24", "right");
+  if (beatF < 8) {
+    const n = beatF < 4 ? "준비!" : beatF < 7 ? String(7 - Math.floor(beatF)) : "GO!";
+    text(n, W / 2, H * 0.42, u * 0.22, "#5eead4");
+  }
+  if (idx >= 0) {
+    const tg = targets[idx], cx = W / 2, cy = u * 0.17, R = u * 0.11;
+    const k = Math.max(0, Math.min(1, (tg.t - (now - LAT)) / tg.gap));
+    ctx.fillStyle = "rgba(11,16,32,.75)"; dot({ x: cx, y: cy }, R);
     ctx.strokeStyle = "#fff"; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.stroke();
-    ctx.strokeStyle = k < 0.2 ? "#5eead4" : "#fbbf24"; ctx.lineWidth = 6;
-    ctx.beginPath(); ctx.arc(cx, cy, R * (1 + k * 1.3), 0, 7); ctx.stroke();
+    ctx.strokeStyle = k < 0.2 ? "#5eead4" : COLORS[tg.pose]; ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.arc(cx, cy, R * (1 + k * 1.2), 0, 7); ctx.stroke();
     drawIcon(tg.pose, cx, cy, R * 1.15, flags[tg.pose] ? "#5eead4" : "#fff");
-    text(NAMES[tg.pose], cx, cy + R + u * 0.055, u * 0.065, "#fff");
-    const nx = targets[idx + 1];
-    if (nx) {
-      const r2 = u * 0.07, x2 = cx + R + r2 * 2.4;
-      ctx.fillStyle = "rgba(11,16,32,.6)"; ctx.beginPath(); ctx.arc(x2, cy, r2, 0, 7); ctx.fill();
-      drawIcon(nx.pose, x2, cy, r2 * 1.1, "#94a3b8");
-      text("다음", x2, cy - r2 - u * 0.025, u * 0.032, "#94a3b8");
-    }
+    text(NAMES[tg.pose], cx, cy + R + u * 0.05, u * 0.06, "#fff");
   }
   const ft = now - flash.t;
-  if (ft < 0.6) { ctx.globalAlpha = 1 - ft / 0.6; text(flash.text, W / 2, H * 0.62 - ft * 40, u * 0.13, flash.color); ctx.globalAlpha = 1; }
-  if (!full) text("화면 밖으로 나갔어요", W / 2, H * 0.92, u * 0.045, "#f87171");
+  if (ft < 0.6) { ctx.globalAlpha = 1 - ft / 0.6; text(flash.text, W / 2, H * 0.5 - ft * 40, u * 0.13, flash.color); ctx.globalAlpha = 1; }
+
+  const pw = W * 0.17, ph = pw * vh / vw, px = W - pw - 12, py = H - ph - 12;
+  ctx.save(); ctx.translate(px + pw, py); ctx.scale(-pw / vw, ph / vh); ctx.drawImage(video, 0, 0, vw, vh); ctx.restore();
+  ctx.strokeStyle = full ? "#5eead4" : "#f87171"; ctx.lineWidth = 3; ctx.strokeRect(px, py, pw, ph);
+  if (!full) text("화면 밖으로 나갔어요", W / 2, H * 0.93, u * 0.045, "#f87171");
+  dbg();
 }
 
 /* ---------- 메인 루프 ---------- */
