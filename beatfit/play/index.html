@@ -40,7 +40,7 @@
 <canvas id="c"></canvas>
 
 <div id="home" class="ov"><div class="wrap">
-  <div class="brand">BEAT<span>FIT</span><small>v1.2 웹 시험판</small></div>
+  <div class="brand">BEAT<span>FIT</span><small>v1.3 웹 시험판</small></div>
   <p class="sub">폰을 세워 두고 몸으로 하는 운동 게임. <b>어깨만 보여도</b> 할 수 있어요. 폰을 <b>세로로 세우면</b> 더 넓게 잡혀요. 시작한 뒤 자리에서 2초간 가만히 서 있으면 돼요.</p>
   <button id="bCourse" class="primary"><span>오늘의 코스 시작</span><small id="courseInfo">5게임 · 약 6분</small></button>
   <div id="cards" class="grid"></div>
@@ -49,6 +49,14 @@
     <label><input type="radio" name="cam" value="environment"> 후면 카메라 (TV 연결 시)</label>
     <select id="camSel" class="hidden" style="font:inherit;background:#151c33;color:#e8ecf7;border:1px solid #26304f;border-radius:10px;padding:6px 8px"></select>
   </div>
+  <details style="background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;font-size:14px;line-height:1.6;color:var(--dim)">
+    <summary style="color:var(--text);font-weight:700;cursor:pointer">처음이라면 30초만 읽어 주세요</summary>
+    1. 폰을 벽이나 물건에 기대 <b>세워</b> 두세요. 세로로 세우면 더 넓게 잡혀요.<br>
+    2. 게임을 고른 뒤 <b>1.5~3m 뒤로</b> 가서 2초간 가만히 서면 시작돼요. 어깨만 보여도 돼요.<br>
+    3. 소리를 켜 주세요. 박자에 맞춰 진행돼요.<br>
+    4. 주변에 부딪힐 물건이 없는지 확인하고, 무릎이나 허리가 불편하면 바로 멈추세요.<br>
+    <span style="color:var(--mint)">카메라 영상은 이 폰 안에서만 처리되고, 저장하거나 어디로도 보내지 않아요.</span>
+  </details>
   <p id="rec" class="sub"></p>
   <p id="msg"></p>
 </div></div>
@@ -58,6 +66,7 @@
   <div class="total" id="rTotal">0</div>
   <div id="rBody" style="display:flex;flex-direction:column;gap:8px;width:100%"></div>
   <p id="rNote" class="sub"></p>
+  <button id="bCopy" class="primary" style="background:#334155;color:#fff"><span>결과 복사하기</span><small>붙여넣어 의견과 함께 보내 주세요</small></button>
   <button id="bHome" class="primary"><span>처음으로</span><small>기록 저장됨</small></button>
 </div></div>
 
@@ -67,7 +76,7 @@
 <script type="module">
 import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js";
 
-const VER = "v1.2";
+const VER = "v1.3";
 const DEMO = new URLSearchParams(location.search).has("demo");
 const DEMO_UPPER = new URLSearchParams(location.search).get("demo") === "upper";   // 시험용: 골반 아래가 안 보이는 상황
 const VISION = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
@@ -87,7 +96,7 @@ const stepS = { L: false, R: false, swing: 0, last: 0 };   // 지금 몸 상태
 let mode = "home", queue = [], qi = 0, G = null, S = null, root = null, phase = "", gt = 0;
 let M0 = 0, G0 = 0, P0 = 0, nextBeat = 0, results = [], lastStars = 0;
 let flash = { text: "", color: "#fff", t: -9 }, hurtT = -9, shake = 0, hipH = 0.9;
-let lastVT = -1, lastFrame = 0, fps = 0, fpsN = 0, fpsT = 0;
+let lastVT = -1, lastFrame = 0, fps = 0, fpsN = 0, fpsT = 0, fpsSum = 0, fpsCnt = 0, report = "";
 
 /* ============================================================ 3D 무대 */
 const renderer = new THREE.WebGLRenderer({ canvas: $("gl"), antialias: true });
@@ -481,13 +490,13 @@ function nextGame() {
 }
 function endGame() {
   const r = S.total ? S.ok / S.total : 0; lastStars = G.stars ? G.stars() : r >= 0.9 ? 3 : r >= 0.7 ? 2 : r >= 0.45 ? 1 : 0;
-  results.push({ id: G.id, score: S.score, stars: lastStars, stat: G.stat ? G.stat() : `성공 ${S.ok} / ${S.total} · 최대 콤보 ${S.maxCombo}` });
+  results.push({ id: G.id, lost: Math.round((S.lost || 0) / G.dur * 100), score: S.score, stars: lastStars, stat: G.stat ? G.stat() : `성공 ${S.ok} / ${S.total} · 최대 콤보 ${S.maxCombo}` });
   phase = "outro"; P0 = ac.currentTime; sfx("fan");
 }
 function tick(dt) {
   const now = ac.currentTime; scheduleBeats(now);
   if (phase === "intro") { if (now >= G0) phase = "play"; }
-  else if (phase === "play") { gt = now - G0; G.update(gt, dt); if (gt >= G.dur) endGame(); }
+  else if (phase === "play") { gt = now - G0; if (!core) S.lost = (S.lost || 0) + dt; G.update(gt, dt); if (gt >= G.dur) endGame(); }
   else if (now - P0 > 4) { scene.remove(root); root = null; qi++; nextGame(); }
 }
 const store = { get() { try { return JSON.parse(localStorage.getItem("beatfit.v1")) || {}; } catch (e) { return {}; } }, set(v) { try { localStorage.setItem("beatfit.v1", JSON.stringify(v)); } catch (e) {} } };
@@ -502,8 +511,15 @@ function showResult() {
   store.set(rec);
   $("rTitle").textContent = queue.length > 1 ? "오늘의 코스 완료!" : "결과"; $("rTotal").textContent = total + "점"; $("rBody").innerHTML = html;
   $("rNote").textContent = rec.streak ? `연속 ${rec.streak}일째 · 지금까지 ${rec.plays}번 플레이` : `지금까지 ${rec.plays}번 플레이`;
+  const md = upperMode ? "가까이(어깨만)" : baseThigh > 0 ? "전신(무릎까지)" : "상반신(골반까지)", ua = navigator.userAgent.match(/\(([^)]+)\)/);
+  report = [`[비트핏 ${VER} 테스트 결과]`, `기기: ${ua ? ua[1].slice(0, 60) : "알 수 없음"}`, `카메라 ${vw}x${vh} · 평균 ${fpsCnt ? Math.round(fpsSum / fpsCnt) : 0}fps · ${delegateName} · 인식 범위: ${md}`,
+    ...results.map(r => `- ${GAMES[r.id].name}: 별 ${r.stars}개, ${r.score}점 (${r.stat})${r.lost > 5 ? " · 인식 끊김 " + r.lost + "%" : ""}`),
+    "", "[의견] (아래에 적어 주세요)", "1. 동작을 했는데 안 잡힌 게임과 동작:", "2. 가장 재미있던 게임 / 재미없던 게임:", "3. 방법을 이해하기 어려웠던 게임:", "4. 내일 또 할 것 같나요? 이유:"].join("\n");
   $("result").classList.remove("hidden");
 }
+$("bCopy").onclick = async () => { let ok = false; try { await navigator.clipboard.writeText(report); ok = true; } catch (e) {
+    try { const ta = document.createElement("textarea"); ta.value = report; document.body.appendChild(ta); ta.select(); ok = document.execCommand("copy"); ta.remove(); } catch (e2) {} }
+  $("bCopy").querySelector("span").textContent = ok ? "복사됐어요! 메신저에 붙여넣기" : "복사가 안 돼요. 화면을 캡처해 주세요"; };
 function drawHome() { const rec = store.get(), best = rec.best || {};
   $("cards").innerHTML = ORDER.map(id => { const g = GAMES[id], b = best[id];
     return `<button class="card" data-id="${id}" style="--c:${g.color}"><b>${g.name}</b><i>${g.tag}</i><u>${b ? "★".repeat(b.stars) + "☆".repeat(3 - b.stars) : "☆☆☆"}</u></button>`; }).join("");
@@ -529,7 +545,7 @@ async function begin(ids) {
           minPoseDetectionConfidence: 0.4, minPosePresenceConfidence: 0.4, minTrackingConfidence: 0.4 });
         try { landmarker = await make("GPU"); delegateName = "GPU"; } catch (e) { landmarker = await make("CPU"); delegateName = "CPU"; } }
     } else delegateName = "DEMO";
-    msg.textContent = ""; $("home").classList.add("hidden"); queue = ids; qi = 0; results = []; baseHip = null; V.x = 0; V.duck = false; V.depth = 0; resetCalib(); setEnv(ENV.day); mode = "calib";
+    msg.textContent = ""; $("home").classList.add("hidden"); queue = ids; qi = 0; results = []; fpsSum = fpsCnt = 0; $("bCopy").querySelector("span").textContent = "결과 복사하기"; baseHip = null; V.x = 0; V.duck = false; V.depth = 0; resetCalib(); setEnv(ENV.day); mode = "calib";
   } catch (e) { console.error(e); msg.textContent = "시작 실패: " + (e.message || e); }
 }
 function todayCourse() { const d = Math.floor(Date.now() / 864e5 + 0.375);                    // 한국 시간 기준 날짜 번호
@@ -615,7 +631,7 @@ function synth(dt) {
     w.push({ x, y, z }); l.push({ x: 0.5 + (x + dem.sway) * 0.25, y: 0.5 + iy * 0.42, visibility: DEMO_UPPER && i >= 23 ? 0.1 : 0.95 }); }
   return { l, w };
 }
-if (DEMO) window.__dbg = () => ({ mode, phase, id: G && G.id, gt: +gt.toFixed(1), score: S && S.score, ok: S && S.ok, total: S && S.total, results });
+if (DEMO) window.__dbg = () => ({ report, mode, phase, id: G && G.id, gt: +gt.toFixed(1), score: S && S.score, ok: S && S.ok, total: S && S.total, results });
 
 /* ============================================================ 메인 루프 */
 function ema(prev, raw, keys) { if (!raw) return null; if (!prev || prev.length !== raw.length) return raw.map(q => Object.assign({}, q));
@@ -629,7 +645,7 @@ function loop(ts) {
     else if (landmarker && video.readyState >= 2 && video.currentTime !== lastVT) { lastVT = video.currentTime; got = true;
       try { const r = landmarker.detectForVideo(video, performance.now()); rl = r.landmarks?.[0] || null; rw = r.worldLandmarks?.[0] || null; } catch (e) {} }
     if (got) { lm = ema(lm, rl, ["x", "y"]); wl = lm ? ema(wl, rw, ["x", "y", "z"]) : null; analyze(ts / 1000, dt); fpsN++;
-      if (ts - fpsT > 1000) { fps = Math.round(fpsN * 1000 / (ts - fpsT)); fpsN = 0; fpsT = ts; } }
+      if (ts - fpsT > 1000) { fps = Math.round(fpsN * 1000 / (ts - fpsT)); fpsN = 0; fpsT = ts; fpsSum += fps; fpsCnt++; } }
     if (mode === "calib") updateCalib(dt); else if (mode === "game") tick(dt);
   }
   const gr = mode === "game" && G ? (typeof G.run === "function" ? (phase === "play" ? G.run() : 0) : G.run) : 0;
