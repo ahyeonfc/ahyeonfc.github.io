@@ -29,7 +29,7 @@
 <canvas id="c"></canvas>
 
 <div id="start" class="ov">
-  <h1>BEAT<span>FIT</span></h1>
+  <h1>BEAT<span>FIT</span> <small style="font-size:14px;color:#94a3b8">v0.3</small></h1>
   <p>폰을 세워 두고 <b>전신이 보이게</b> 2~3m 뒤로 물러나세요.<br>
      박자에 맞춰 화면에 나오는 자세를 따라 하면 됩니다.<br>
      만세 · 스쿼트 · 왼팔 · 오른팔 · 팔 벌리기</p>
@@ -76,6 +76,7 @@ let T0 = 0, nextBeat = 0, endBeat = 0, targets = [];
 let score = 0, combo = 0, maxCombo = 0, cnt = { p: 0, g: 0, m: 0 };
 let flash = { text: "", color: "#fff", t: -9 };
 let lastVT = -1, lastFrame = 0;
+let core = false, kneesOk = false, anklesOk = false, kneeT = 0;
 let delegateName = "", fps = 0, fpsN = 0, fpsT = 0;
 const SMOOTH = 0.65;
 
@@ -136,7 +137,7 @@ $("bBack").onclick = () => begin("environment");
 $("bRetry").onclick = () => { $("result").classList.add("hidden"); ac.resume(); startCalib(); };
 
 function startCalib() {
-  state = "calib"; base = null; calibT = 0; calibN = 0; cs = { th: 0, to: 0, hx: 0, hy: 0, an: 0 };
+  state = "calib"; base = null; resetCalib();
 }
 
 function startGame() {
@@ -144,8 +145,9 @@ function startGame() {
   T0 = ac.currentTime + 0.15; nextBeat = 0;
   targets = [];
   let beat = 8, prev = "";
+  const pool = base ? POSES : POSES.filter(q => q !== "squat");
   const add = gap => {
-    let p; do { p = POSES[Math.floor(Math.random() * POSES.length)]; } while (p === prev);
+    let p; do { p = pool[Math.floor(Math.random() * pool.length)]; } while (p === prev);
     prev = p; targets.push({ t: T0 + beat * BEAT, beat, pose: p, gap: gap * BEAT, done: false, early: false });
     beat += gap;
   };
@@ -199,7 +201,7 @@ function blip(good) {
 
 /* ---------- 자세 분석 ---------- */
 function analyze() {
-  flags = {}; full = false;
+  flags = {}; full = false; core = kneesOk = anklesOk = false;
   if (!lm) return;
   const P = i => ({ x: lm[i].x * vw, y: lm[i].y * vh, v: lm[i].visibility ?? 1 });
   const nose = P(0), ls = P(11), rs = P(12), lw = P(15), rw = P(16),
@@ -208,7 +210,9 @@ function analyze() {
   const torso = Math.max(hipY - shY, 1);
   thighNow = kneeY - hipY;
   torsoNow = torso; hipNow = { x: (lh.x + rh.x) / 2, y: hipY }; ankleNow = (la.y + ra.y) / 2;
-  full = [ls, rs, lh, rh, lk, rk, la, ra].every(p => p.v > 0.4 && p.y > 0 && p.y < vh && p.x > 0 && p.x < vw);
+  const ok = p => p.v > 0.4 && p.y > 0 && p.y < vh && p.x > 0 && p.x < vw;
+  core = [ls, rs, lh, rh].every(ok); kneesOk = core && ok(lk) && ok(rk); anklesOk = kneesOk && ok(la) && ok(ra);
+  full = core;
   const lUp = lw.v > 0.3 && lw.y < nose.y, rUp = rw.v > 0.3 && rw.y < nose.y;
   flags.up = lUp && rUp;
   flags.left = lUp && !rUp;
@@ -250,16 +254,19 @@ function finish() {
   $("stats").innerHTML = `PERFECT ${cnt.p} · GOOD ${cnt.g} · MISS ${cnt.m}<br>최대 콤보 ${maxCombo} · 정확도 ${acc}%`;
   $("result").classList.remove("hidden");
 }
+function resetCalib() { calibT = 0; calibN = 0; kneeT = 0; cs = { th: 0, kn: 0, to: 0, hx: 0, hy: 0, an: 0, ann: 0 }; }
 function updateCalib(dtFrame) {
-  if (full && !flags.up && thighNow > 0) {
-    calibT += dtFrame; calibN++;
-    cs.th += thighNow; cs.to += torsoNow; cs.hx += hipNow.x; cs.hy += hipNow.y; cs.an += ankleNow;
-    if (calibT > 1.5) {
-      base = cs.th / calibN; baseTorso = cs.to / calibN; baseAnkle = cs.an / calibN;
-      baseHip = { x: cs.hx / calibN, y: cs.hy / calibN };
+  if (core && !flags.up) {
+    calibT += dtFrame; calibN++; cs.to += torsoNow; cs.hx += hipNow.x; cs.hy += hipNow.y;
+    if (kneesOk) { kneeT += dtFrame; cs.th += thighNow; cs.kn++; } else { kneeT = 0; cs.th = 0; cs.kn = 0; }
+    if (anklesOk) { cs.an += ankleNow; cs.ann++; }
+    if (kneeT > 1.5 || calibT > 5) {
+      baseTorso = cs.to / calibN; baseHip = { x: cs.hx / calibN, y: cs.hy / calibN };
+      base = kneeT > 1.5 ? cs.th / cs.kn : null;                       // null이면 상체 모드(스쿼트 제외)
+      baseAnkle = cs.ann > 5 ? cs.an / cs.ann : baseHip.y + baseTorso * 1.7;
       startGame();
     }
-  } else { calibT = 0; calibN = 0; cs = { th: 0, to: 0, hx: 0, hy: 0, an: 0 }; }
+  } else resetCalib();
 }
 
 /* ---------- 그리기 ---------- */
@@ -301,15 +308,15 @@ function text(t, x, y, size, color, align) {
 const COLORS = { up: "#f472b6", squat: "#60a5fa", left: "#fbbf24", right: "#34d399", tpose: "#c084fc" };
 const dot = (p, r) => { ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, 7); ctx.fill(); };
 
-function drawCamera() {
-  sc = Math.min(W / vw, H / vh); ox = (W - vw * sc) / 2; oy = (H - vh * sc) / 2;
-  ctx.save(); ctx.translate(ox + vw * sc, oy); ctx.scale(-sc, sc);
-  ctx.globalAlpha = 0.6; ctx.drawImage(video, 0, 0, vw, vh); ctx.restore(); ctx.globalAlpha = 1;
+function drawCamera(px, py, pw, ph) {
+  ctx.save(); ctx.translate(px + pw, py); ctx.scale(-pw / vw, ph / vh); ctx.drawImage(video, 0, 0, vw, vh); ctx.restore();
+  ctx.strokeStyle = core ? "#5eead4" : "#f87171"; ctx.lineWidth = 3; ctx.strokeRect(px, py, pw, ph);
   if (!lm) return;
-  ctx.strokeStyle = "#5eead4"; ctx.lineWidth = Math.max(3, H * 0.008); ctx.lineCap = "round";
+  const X = x => px + (1 - x) * pw, Y = y => py + y * ph;
+  ctx.strokeStyle = "#5eead4"; ctx.lineWidth = Math.max(2, ph * 0.012); ctx.lineCap = "round";
   for (const [a, b] of BONES) {
     if ((lm[a].visibility ?? 1) < 0.4 || (lm[b].visibility ?? 1) < 0.4) continue;
-    ctx.beginPath(); ctx.moveTo(SX(lm[a].x), SY(lm[a].y)); ctx.lineTo(SX(lm[b].x), SY(lm[b].y)); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(X(lm[a].x), Y(lm[a].y)); ctx.lineTo(X(lm[b].x), Y(lm[b].y)); ctx.stroke();
   }
 }
 
@@ -412,18 +419,23 @@ function draw() {
   ctx.fillStyle = "#0b1020"; ctx.fillRect(0, 0, W, H);
   if (state === "menu") return;
   const u = Math.min(W, H);
-  const dbg = () => text(`${vw}x${vh} · ${fps}fps · ${delegateName} · ${lm ? "사람 감지" : "사람 없음"}`,
+  const dbg = () => text(`v0.3 · ${vw}x${vh} · ${fps}fps · ${delegateName} · ${lm ? "사람 감지" : "사람 없음"}`,
     12, H - 14, Math.max(12, u * 0.03), "#cbd5e1", "left");
 
   if (state === "calib") {
-    drawCamera();
-    text(full ? "좋아요! 그대로 서 계세요" : "전신(어깨~발목)이 보이게 물러나세요", W / 2, H * 0.14, u * 0.06, full ? "#5eead4" : "#fbbf24");
-    const bw = W * 0.5, p = Math.min(calibT / 1.5, 1);
-    ctx.fillStyle = "rgba(255,255,255,.2)"; ctx.fillRect((W - bw) / 2, H * 0.22, bw, 10);
-    ctx.fillStyle = "#5eead4"; ctx.fillRect((W - bw) / 2, H * 0.22, bw * p, 10);
+    drawScene(ac.currentTime);
+    const ph = H * 0.6, pw = ph * vw / vh;
+    drawCamera((W - pw) / 2, H * 0.3, pw, ph);
+    const m = !core ? "카메라에 상체가 보이게 서 주세요"
+      : kneesOk ? "좋아요! 그대로 서 계세요"
+      : `무릎까지 보이면 스쿼트 포함 · ${Math.max(1, Math.ceil(5 - calibT))}초 뒤 상체 모드로 시작`;
+    text(m, W / 2, H * 0.1, u * 0.055, kneesOk ? "#5eead4" : "#fbbf24");
+    const bw = W * 0.5, p = Math.min(kneesOk ? kneeT / 1.5 : calibT / 5, 1);
+    ctx.fillStyle = "rgba(255,255,255,.25)"; ctx.fillRect((W - bw) / 2, H * 0.2, bw, 10);
+    ctx.fillStyle = "#5eead4"; ctx.fillRect((W - bw) / 2, H * 0.2, bw * p, 10);
     dbg(); return;
   }
-  if (state !== "play") { drawCamera(); return; }
+  if (state !== "play") { drawScene(ac.currentTime); return; }
 
   const now = ac.currentTime, beatF = (now - T0) / BEAT;
   const gy = drawScene(now);
@@ -457,9 +469,8 @@ function draw() {
   const ft = now - flash.t;
   if (ft < 0.6) { ctx.globalAlpha = 1 - ft / 0.6; text(flash.text, W / 2, H * 0.5 - ft * 40, u * 0.13, flash.color); ctx.globalAlpha = 1; }
 
-  const pw = W * 0.17, ph = pw * vh / vw, px = W - pw - 12, py = H - ph - 12;
-  ctx.save(); ctx.translate(px + pw, py); ctx.scale(-pw / vw, ph / vh); ctx.drawImage(video, 0, 0, vw, vh); ctx.restore();
-  ctx.strokeStyle = full ? "#5eead4" : "#f87171"; ctx.lineWidth = 3; ctx.strokeRect(px, py, pw, ph);
+  const pw = W * 0.17, ph = pw * vh / vw;
+  drawCamera(W - pw - 12, H - ph - 12, pw, ph);
   if (!full) text("화면 밖으로 나갔어요", W / 2, H * 0.93, u * 0.045, "#f87171");
   dbg();
 }
