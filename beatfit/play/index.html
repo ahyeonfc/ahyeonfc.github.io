@@ -20,7 +20,7 @@
   button{font:inherit;color:inherit;border:0;cursor:pointer}
   .primary{background:linear-gradient(135deg,#5eead4,#38bdf8);color:#04222a;font-weight:900;font-size:21px;
     padding:18px 20px;border-radius:18px;display:flex;justify-content:space-between;align-items:center}
-  .primary small{font-size:13px;font-weight:700;opacity:.75}
+  .primary small{font-size:12px;font-weight:700;opacity:.75;text-align:right;max-width:60%;line-height:1.35}
   .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
   .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;text-align:left;
     display:flex;flex-direction:column;gap:6px;border-top:4px solid var(--c)}
@@ -40,13 +40,14 @@
 <canvas id="c"></canvas>
 
 <div id="home" class="ov"><div class="wrap">
-  <div class="brand">BEAT<span>FIT</span><small>v1.1 웹 시험판</small></div>
+  <div class="brand">BEAT<span>FIT</span><small>v1.2 웹 시험판</small></div>
   <p class="sub">폰을 세워 두고 몸으로 하는 운동 게임. <b>어깨만 보여도</b> 할 수 있어요. 폰을 <b>세로로 세우면</b> 더 넓게 잡혀요. 시작한 뒤 자리에서 2초간 가만히 서 있으면 돼요.</p>
-  <button id="bCourse" class="primary"><span>오늘의 코스 시작</span><small>5게임 · 약 6분</small></button>
+  <button id="bCourse" class="primary"><span>오늘의 코스 시작</span><small id="courseInfo">5게임 · 약 6분</small></button>
   <div id="cards" class="grid"></div>
   <div class="row">
     <label><input type="radio" name="cam" value="user" checked> 전면 카메라</label>
     <label><input type="radio" name="cam" value="environment"> 후면 카메라 (TV 연결 시)</label>
+    <select id="camSel" class="hidden" style="font:inherit;background:#151c33;color:#e8ecf7;border:1px solid #26304f;border-radius:10px;padding:6px 8px"></select>
   </div>
   <p id="rec" class="sub"></p>
   <p id="msg"></p>
@@ -55,7 +56,7 @@
 <div id="result" class="ov hidden"><div class="wrap">
   <h2 id="rTitle">결과</h2>
   <div class="total" id="rTotal">0</div>
-  <div id="rBody" class="wrap" style="gap:8px"></div>
+  <div id="rBody" style="display:flex;flex-direction:column;gap:8px;width:100%"></div>
   <p id="rNote" class="sub"></p>
   <button id="bHome" class="primary"><span>처음으로</span><small>기록 저장됨</small></button>
 </div></div>
@@ -66,7 +67,7 @@
 <script type="module">
 import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js";
 
-const VER = "v1.1";
+const VER = "v1.2";
 const DEMO = new URLSearchParams(location.search).has("demo");
 const DEMO_UPPER = new URLSearchParams(location.search).get("demo") === "upper";   // 시험용: 골반 아래가 안 보이는 상황
 const VISION = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
@@ -81,7 +82,8 @@ let landmarker = null, ac = null, master = null, noiseBuf = null, delegateName =
 let lm = null, wl = null, core = false, kneesOk = false, tooClose = false, lostT = 0;
 let hipNow = null, torsoNow = 0, noseNow = 0, hhNow = 0, thighNow = 0, hipsOk = false, upperMode = null, shWNow = 0;
 let baseTorso = 0, baseHip = null, baseNose = 0, baseHH = 1, baseThigh = 0, calibT = 0, calibN = 0, cs = null, duckSince = 0;
-const V = { x: 0, duck: false, lvl: 0, depth: 0, lUp: false, rUp: false, flags: {}, guard: false };   // 지금 몸 상태
+const V = { x: 0, duck: false, lvl: 0, depth: 0, lUp: false, rUp: false, flags: {}, guard: false, rise: 0, air: false };
+const stepS = { L: false, R: false, swing: 0, last: 0 };   // 지금 몸 상태
 let mode = "home", queue = [], qi = 0, G = null, S = null, root = null, phase = "", gt = 0;
 let M0 = 0, G0 = 0, P0 = 0, nextBeat = 0, results = [], lastStars = 0;
 let flash = { text: "", color: "#fff", t: -9 }, hurtT = -9, shake = 0, hipH = 0.9;
@@ -141,7 +143,8 @@ function updateAvatar() {
   if (!wl || mode === "home" || mode === "result") { av.visible = false; return; }
   av.visible = true;
   hipH += (Math.max(wl[27].y, wl[28].y, 0.3) + 0.06 - hipH) * 0.5;
-  for (let i = 0; i < 33; i++) J[i].set(V.x - wl[i].x, hipH - wl[i].y, wl[i].z * 0.5);
+  const jy = clamp(V.rise, 0, 0.6) * 0.5;
+  for (let i = 0; i < 33; i++) J[i].set(V.x - wl[i].x, hipH - wl[i].y + jy, wl[i].z * 0.5);
   for (const [sh, el, wr] of [[11, 13, 15], [12, 14, 16]]) {            // 팔은 항상 몸 앞쪽으로 (깊이의 앞뒤는 믿지 않는다)
     const ez = -Math.abs(wl[el].z - wl[sh].z), wz = ez - Math.abs(wl[wr].z - wl[el].z); J[el].z = J[sh].z + ez; J[wr].z = J[sh].z + wz; }
   for (const L of limbs) { place(L.m, J[L.a], J[L.b], L.r, L.r); L.j.position.copy(J[L.b]); }
@@ -217,6 +220,13 @@ function analyze(t, dt) {
       if (V.lvl < 0.45 && drop > -0.12) { baseNose += (noseNow - baseNose) * 0.03; baseHH += (hhNow - baseHH) * 0.03; }
       if (baseThigh > 0 && kneesOk && V.depth < 0.08) baseThigh += (thighNow - baseThigh) * 0.02;
     } else if (t - duckSince > 5) { baseNose = noseNow; baseTorso = torsoNow; baseHH = Math.max(hhNow, 1); V.duck = false; }
+    V.rise = (baseHip.y - hipNow.y) / baseTorso; V.air = V.air ? V.rise > 0.04 : V.rise > 0.1;          // 점프: 몸통 전체가 위로 올라감
+    if (!V.air && !V.duck && V.lvl < 0.3 && Math.abs(V.rise) < 0.06) baseHip.y += (hipNow.y - baseHip.y) * 0.03;
+    const step = () => { if (t - stepS.last > 0.12) { stepS.last = t; if (mode === "game" && phase === "play" && G.onStep) G.onStep(); } };
+    if (baseThigh > 0 && kneesOk) for (const [k, kn] of [["L", lk], ["R", rk]]) { const lift = 1 - (kn.y - hipY) / baseThigh;   // 걸음: 무릎이 골반 쪽으로 올라옴
+        if (!stepS[k] && lift > 0.3) { stepS[k] = true; step(); } else if (stepS[k] && lift < 0.15) stepS[k] = false; }
+    else { const sw = (lw.y - rw.y) / torsoNow;                                                          // 무릎이 안 보이면 팔 흔들기로 대신
+      if (stepS.swing <= 0 && sw > 0.25) { stepS.swing = 1; step(); } else if (stepS.swing >= 0 && sw < -0.25) { stepS.swing = -1; step(); } }
   }
   if (wl) {
     for (const k of ["L", "R"]) { const h = hand[k], s = wl[h.s], e = wl[h.e], w = wl[h.w];
@@ -395,7 +405,72 @@ GAMES.stretch = { id: "stretch", name: "스트레치 플로우", tag: "유연성
   stars() { return S.ok >= 6 ? 3 : S.ok >= 4 ? 2 : S.ok >= 2 ? 1 : 0; },
   stat() { return `완료한 자세 ${S.ok} / 6`; },
   demo(gt) { return { pose: this.seq[Math.min(5, Math.floor(gt / 10))][0] }; } };
-const ORDER = ["dodge", "punch", "squat", "rhythm", "catch", "stretch"];
+/* ---------------------------------------------- 7. 하이니 스프린트 */
+function runner(color) { const g = new THREE.Group(), b = new THREE.Mesh(cylG, M(color)), h = new THREE.Mesh(sphG, M(0xffd9b3)); b.scale.set(0.2, 0.9, 0.2); b.position.y = 0.85; h.scale.setScalar(0.15); h.position.y = 1.5; g.add(b, h); return g; }
+GAMES.sprint = { id: "sprint", name: "하이니 스프린트", tag: "유산소 · 고강도", color: "#f43f5e", env: "day", dur: 45, run: () => S.speed * 3.2,
+  how: ["제자리에서 무릎을 높이 들며 달려요", "무릎이 안 보이면 팔을 크게 흔들어도 돼요"],
+  setup() { S.steps = 0; S.speed = 0; S.stamp = []; S.riv = [[2.6, 0xa855f7, -1.25], [1.7, 0x0ea5e9, 1.25]].map(([pace, c, x]) => { const g = add(runner(c)); g.position.x = x; return { pace, g }; }); },
+  onStep() { S.steps++; S.stamp.push(gt); S.score += 10; if (S.steps % 20 === 0) { say(S.steps + "걸음!", "#fda4af"); sfx("ok", S.steps / 20); } },
+  rank() { return 1 + S.riv.filter(r => r.pace * gt > S.steps).length; },
+  update(gt) { S.stamp = S.stamp.filter(t => gt - t < 1); S.speed += (S.stamp.length - S.speed) * 0.2;
+    for (const r of S.riv) { r.g.position.z = clamp(-(r.pace * gt - S.steps) * 0.35, -45, 2.5); r.g.position.y = Math.abs(Math.sin(gt * r.pace * Math.PI)) * 0.12; } },
+  hud(u) { text(S.steps + "걸음", W / 2, H * 0.24, u * 0.07, "#fff"); text(this.rank() + "등", W - 18, u * 0.2, u * 0.09, "#fde047", "right");
+    text("초당 " + S.speed.toFixed(1) + "걸음", W / 2, H * 0.24 + u * 0.07, u * 0.04, "#fecdd3"); },
+  cam() { cam.position.set(0, 2.6, 5.6); cam.lookAt(0, 1.2, -8); },
+  stars() { return S.steps < 20 ? 0 : 4 - this.rank(); }, stat() { return `${S.steps}걸음 · ${this.rank()}등`; },
+  demo(gt) { const p = gt * 3; return { knee: p % 1 < 0.6 ? (Math.floor(p) % 2 ? "L" : "R") : null }; } };
+/* ---------------------------------------------- 8. 점프 로프 */
+GAMES.rope = { id: "rope", name: "점프 로프", tag: "유산소 · 종아리", color: "#eab308", env: "sea", dur: 45, run: 0,
+  how: ["줄이 발밑을 지날 때 가볍게 점프", "높이 뛸 필요 없어요. 박자만 맞추면 돼요"],
+  setup() { S.ev = beatsPlan(this.dur, [[8, 3], [99, 2]]).map(t => ({ t }));
+    const path = new THREE.Mesh(new THREE.TorusGeometry(1.05, 0.015, 6, 48), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.25 })); path.rotation.y = Math.PI / 2; path.position.y = 1.08; root.add(path); S.path = path;
+    S.bar = add(new THREE.Mesh(cylG, M(0xfef08a, { emissive: 0x8a6d00 }))); S.bar.scale.set(0.04, 2.2, 0.04); S.bar.rotation.z = Math.PI / 2; },
+  update(gt) { const i = S.ev.findIndex(e => e.t > gt), nx = S.ev[i], pt = i > 0 ? S.ev[i - 1].t : (nx ? nx.t - 1.8 : gt - 1);
+    const ph = nx ? clamp((gt - pt) / (nx.t - pt), 0, 1) * Math.PI * 2 : gt * 4;
+    S.bar.position.set(V.x, 1.08 - 1.05 * Math.cos(ph) + 0.03, 1.05 * Math.sin(ph)); S.path.position.x = V.x;
+    for (const ev of S.ev) { if (ev.done) continue; if (Math.abs(gt - ev.t) < 0.22 && V.air) ev.air = true;
+      if (gt > ev.t + 0.22) { ev.done = true; ev.air ? good(100, "넘었다!", "#fde047", { x: V.x, y: 0.3, z: 0 }) : bad("걸렸다", true); } } },
+  hud(u, gt) { const nx = S.ev.find(e => !e.done); if (nx && nx.t - gt < 0.5 && nx.t - gt > 0) text("점프!", W / 2, H * 0.28, u * 0.1, "#fde047"); },
+  cam() { cam.position.set(V.x * 0.3, 1.9, 5.2); cam.lookAt(V.x * 0.3, 1.0, 0); },
+  demo(gt) { return { jump: S.ev.some(e => !e.done && Math.abs(e.t - gt) < 0.17) }; } };
+/* ---------------------------------------------- 9. 골키퍼 */
+GAMES.keeper = { id: "keeper", name: "골키퍼", tag: "민첩성 · 전신", color: "#10b981", env: "day", dur: 60, run: 0,
+  how: ["공이 오는 쪽으로 움직여 막아요", "높은 공은 손을 들고, 낮은 공은 앉아서"],
+  Y: { high: 2.05, mid: 1.2, low: 0.4 }, C: { high: 0xfde047, mid: 0xffffff, low: 0x60a5fa },
+  setup() { const pm = M(0xffffff); for (const x of [-2.2, 2.2]) { const p = add(new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.6, 0.12), pm)); p.position.set(x, 1.3, 0.6); }
+    const bar = add(new THREE.Mesh(new THREE.BoxGeometry(4.52, 0.12, 0.12), pm)); bar.position.set(0, 2.6, 0.6);
+    S.ev = beatsPlan(this.dur, [[6, 4], [99, 3]]).map(t => ({ t, lane: rnd(3), h: ["high", "mid", "low"][rnd(3)] })); },
+  update(gt, dt) { for (const ev of S.ev) { if (ev.gone) continue; const ty = this.Y[ev.h], tx = LANES[ev.lane];
+      if (!ev.g) { if (gt < ev.t - 2) continue; ev.g = add(new THREE.Mesh(sphG, M(0xffffff, { emissive: 0x222222 }))); ev.g.scale.setScalar(0.2);
+        ev.ring = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.04, 8, 28), new THREE.MeshBasicMaterial({ color: this.C[ev.h] })); ev.ring.position.set(tx, ty, 0.1); root.add(ev.ring); }
+      const k = clamp(1 - (ev.t - gt) / 2, 0, 1); ev.g.position.set(tx * k, ty * k + 0.3 * (1 - k) + Math.sin(k * Math.PI) * 1.1, -(ev.t - gt) * 13 + 0.1); ev.g.rotation.x -= dt * 12;
+      ev.ring.scale.setScalar(1.6 - 0.6 * k);
+      if (ev.t - gt < 0.3 && Math.abs(V.x - tx) < 0.7 && (ev.h === "high" ? V.lUp || V.rUp : ev.h === "low" ? V.duck || V.depth > 0.25 : true)) ev.save = true;
+      if (gt >= ev.t) { ev.done = ev.gone = true; root.remove(ev.g, ev.ring); ev.save ? good(150, "선방!", "#5eead4", { x: tx, y: ty, z: 0 }) : bad("골…", true); } } },
+  hud(u, gt) { const nx = S.ev.find(e => !e.done && e.g); if (nx && nx.t - gt < 1.3) text(nx.h === "high" ? "높은 공! 손 들기" : nx.h === "low" ? "낮은 공! 앉기" : "몸으로 막기", W / 2, H * 0.26, u * 0.06, "#fff"); },
+  cam() { const cx = V.x * 0.2; cam.position.set(cx, 2.3, 5.8); cam.lookAt(cx, 1.3, -6); },
+  demo(gt) { const nx = S.ev.find(e => !e.done && e.g); if (!nx) return {}; const d = nx.t - gt; return { px: LANES[nx.lane], pose: nx.h === "high" && d < 0.7 ? "up" : null, down: nx.h === "low" && d < 0.6 ? 1 : 0 }; } };
+/* ---------------------------------------------- 10. 월 핏 */
+GAMES.wall = { id: "wall", name: "월 핏", tag: "전신 · 유연성", color: "#f59e0b", env: "dusk", dur: 60, run: 0,
+  how: ["다가오는 벽의 구멍 모양대로 자세를 잡아요", "벽이 지나갈 때까지 그대로 유지"],
+  tex(pose) { const c = document.createElement("canvas"); c.width = 512; c.height = 320; const g = c.getContext("2d");
+    g.fillStyle = "rgba(245,158,11,.93)"; g.fillRect(0, 0, 512, 320); g.strokeStyle = "rgba(120,53,15,.5)"; g.lineWidth = 3;
+    for (let y = 0; y < 320; y += 40) { g.beginPath(); g.moveTo(0, y); g.lineTo(512, y); g.stroke(); for (let x = (y / 40 % 2) * 40; x < 512; x += 80) { g.beginPath(); g.moveTo(x, y); g.lineTo(x, y + 40); g.stroke(); } }
+    g.globalCompositeOperation = "destination-out"; for (const [dx, dy] of [[0, 0], [9, 0], [-9, 0], [0, 9], [0, -9], [6, 6], [-6, -6], [6, -6], [-6, 6]]) icon(pose, 256 + dx, 172 + dy, 215, "#000", g);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; },
+  setup() { let prev = ""; S.ev = beatsPlan(this.dur, [[4, 6], [99, 4]]).map(t => { let p; do { p = ["up", "left", "right", "tpose", "squat"][rnd(5)]; } while (p === prev); prev = p; return { t, pose: p }; }); },
+  update(gt) { for (const ev of S.ev) { if (ev.gone) continue;
+      if (!ev.g) { if (gt < ev.t - 3.2) continue; ev.g = new THREE.Mesh(new THREE.PlaneGeometry(4.2, 2.62), new THREE.MeshBasicMaterial({ map: this.tex(ev.pose), transparent: true, side: THREE.DoubleSide })); ev.g.position.y = 1.31; root.add(ev.g); }
+      ev.g.position.set(V.x, 1.31, -(ev.t - gt) * 8);
+      if (gt > ev.t - 0.35 && gt < ev.t + 0.15 && V.flags[ev.pose]) ev.fit = true;
+      if (!ev.done && gt >= ev.t + 0.15) { ev.done = true; ev.fit ? good(150, "통과!", "#fde047", { x: V.x, y: 1.4, z: 0 }) : bad("쿵!", true); }
+      if (ev.g.position.z > 3.5) { root.remove(ev.g); ev.g.material.map.dispose(); ev.gone = true; } } },
+  hud(u) { const nx = S.ev.find(e => !e.done && e.g); if (!nx) return; const cx = W * 0.16, cy = H * 0.45, R = u * 0.1;
+    ctx.fillStyle = "rgba(11,16,32,.75)"; ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.fill(); icon(nx.pose, cx, cy, R * 1.15, V.flags[nx.pose] ? "#5eead4" : "#fff"); text(POSE_NAME[nx.pose], cx, cy + R + u * 0.045, u * 0.05, "#fff"); },
+  cam() { cam.position.set(V.x * 0.5, 2.2, 5.4); cam.lookAt(V.x * 0.5, 1.2, -4); },
+  demo(gt) { const nx = S.ev.find(e => !e.done); return nx && nx.t - gt < 0.9 ? { pose: nx.pose } : {}; } };
+const ORDER = ["dodge", "punch", "squat", "rhythm", "catch", "stretch", "sprint", "rope", "keeper", "wall"];
+const FAST = DEMO && new URLSearchParams(location.search).has("fast"); if (FAST) for (const k in GAMES) GAMES[k].dur = 12;
 
 /* ============================================================ 진행 */
 function nextGame() {
@@ -432,6 +507,7 @@ function showResult() {
 function drawHome() { const rec = store.get(), best = rec.best || {};
   $("cards").innerHTML = ORDER.map(id => { const g = GAMES[id], b = best[id];
     return `<button class="card" data-id="${id}" style="--c:${g.color}"><b>${g.name}</b><i>${g.tag}</i><u>${b ? "★".repeat(b.stars) + "☆".repeat(3 - b.stars) : "☆☆☆"}</u></button>`; }).join("");
+  $("courseInfo").textContent = todayCourse().map(id => GAMES[id].name).join(" → ");
   $("rec").textContent = rec.plays ? `${rec.streak ? "연속 " + rec.streak + "일째 · " : ""}지금까지 ${rec.plays}번 플레이` : "";
   for (const b of document.querySelectorAll(".card")) b.onclick = () => begin([b.dataset.id]); }
 async function begin(ids) {
@@ -442,8 +518,8 @@ async function begin(ids) {
     await ac.resume();
     if (!DEMO) { document.documentElement.requestFullscreen?.().catch(() => {}); try { await navigator.wakeLock?.request("screen"); } catch (e) {}
       if (!video.srcObject) { if (!navigator.mediaDevices?.getUserMedia) throw new Error("이 주소에서는 카메라를 쓸 수 없어요 (https 필요)"); msg.textContent = "카메라 여는 중…";
-        const facing = document.querySelector('input[name="cam"]:checked').value;
-        video.srcObject = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } } });
+        const facing = document.querySelector('input[name="cam"]:checked').value, pick = camId ? { deviceId: { exact: camId } } : { facingMode: facing };
+        video.srcObject = await navigator.mediaDevices.getUserMedia({ audio: false, video: Object.assign({ width: { ideal: 1280 }, height: { ideal: 720 } }, pick) }); fillCams();
         await video.play(); vw = video.videoWidth || 1280; vh = video.videoHeight || 720;
         try { const tr = video.srcObject.getVideoTracks()[0], cap = tr.getCapabilities?.() || {};          // 가능한 기기에서는 가장 넓은 화각으로
           if (cap.zoom && cap.zoom.min < (tr.getSettings().zoom || 1)) await tr.applyConstraints({ advanced: [{ zoom: cap.zoom.min }] }); } catch (e) {} }
@@ -456,7 +532,15 @@ async function begin(ids) {
     msg.textContent = ""; $("home").classList.add("hidden"); queue = ids; qi = 0; results = []; baseHip = null; V.x = 0; V.duck = false; V.depth = 0; resetCalib(); setEnv(ENV.day); mode = "calib";
   } catch (e) { console.error(e); msg.textContent = "시작 실패: " + (e.message || e); }
 }
-$("bCourse").onclick = () => { const d = new Date().getDate() % 2; begin(["rhythm", d ? "punch" : "catch", "squat", d ? "catch" : "dodge", "stretch"]); };
+function todayCourse() { const d = Math.floor(Date.now() / 864e5 + 0.375);                    // 한국 시간 기준 날짜 번호
+  return [["rhythm", "wall"][d % 2], ["punch", "catch", "keeper"][d % 3], "squat", ["dodge", "sprint", "rope"][d % 3], "stretch"]; }
+$("bCourse").onclick = () => begin(todayCourse());
+let camId = "";
+function stopCam() { try { video.srcObject?.getTracks().forEach(t => t.stop()); } catch (e) {} video.srcObject = null; }
+async function fillCams() { try { const ds = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "videoinput" && d.label); if (ds.length < 2) return;
+    const sel = $("camSel"); sel.innerHTML = '<option value="">카메라 직접 고르기 (넓게 잡히는 것 찾기)</option>' + ds.map((d, i) => `<option value="${d.deviceId}">${i + 1}. ${d.label.replace(/[<>&]/g, "")}</option>`).join(""); sel.value = camId; sel.classList.remove("hidden"); } catch (e) {} }
+$("camSel").onchange = e => { camId = e.target.value; stopCam(); };
+for (const r of document.querySelectorAll('input[name="cam"]')) r.onchange = () => { camId = ""; $("camSel").value = ""; stopCam(); };
 $("bHome").onclick = () => { $("result").classList.add("hidden"); $("home").classList.remove("hidden"); mode = "home"; drawHome(); };
 drawHome();
 
@@ -464,14 +548,14 @@ drawHome();
 const BONES = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28]];
 function text(t, x, y, size, color, align) { ctx.font = `800 ${size}px system-ui,sans-serif`; ctx.textAlign = align || "center"; ctx.textBaseline = "middle";
   ctx.lineWidth = size * 0.16; ctx.strokeStyle = "rgba(0,0,0,.6)"; ctx.lineJoin = "round"; ctx.strokeText(t, x, y); ctx.fillStyle = color || "#fff"; ctx.fillText(t, x, y); }
-function icon(pose, x, y, s, color) {                       // 뒤에서 본 모습: 내 왼팔 = 화면 왼쪽
-  ctx.save(); ctx.translate(x, y); ctx.strokeStyle = ctx.fillStyle = color; ctx.lineWidth = s * 0.09; ctx.lineCap = ctx.lineJoin = "round";
-  const sq = pose === "squat", dy = sq ? s * 0.22 : 0, L = (a, b, c, d) => { ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(c, d); ctx.stroke(); };
-  ctx.beginPath(); ctx.arc(0, -s * 0.62 + dy, s * 0.13, 0, 7); ctx.fill(); L(0, -s * 0.45 + dy, 0, s * 0.05 + dy);
+function icon(pose, x, y, s, color, g) { g = g || ctx;                       // 뒤에서 본 모습: 내 왼팔 = 화면 왼쪽
+  g.save(); g.translate(x, y); g.strokeStyle = g.fillStyle = color; g.lineWidth = s * 0.09; g.lineCap = g.lineJoin = "round";
+  const sq = pose === "squat", dy = sq ? s * 0.22 : 0, L = (a, b, c, d) => { g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke(); };
+  g.beginPath(); g.arc(0, -s * 0.62 + dy, s * 0.13, 0, 7); g.fill(); L(0, -s * 0.45 + dy, 0, s * 0.05 + dy);
   const shY = -s * 0.38 + dy, arm = (side, m) => m === "up" ? L(0, shY, side * s * 0.22, shY - s * 0.42) : m === "side" ? L(0, shY, side * s * 0.5, shY) : m === "fwd" ? L(0, shY, side * s * 0.34, shY + s * 0.05) : L(0, shY, side * s * 0.2, shY + s * 0.36);
   arm(-1, pose === "up" || pose === "left" ? "up" : pose === "tpose" ? "side" : sq ? "fwd" : "down"); arm(1, pose === "up" || pose === "right" ? "up" : pose === "tpose" ? "side" : sq ? "fwd" : "down");
-  const hy = s * 0.05 + dy; if (sq) for (const d of [-1, 1]) { ctx.beginPath(); ctx.moveTo(0, hy); ctx.lineTo(d * s * 0.3, hy + s * 0.08); ctx.lineTo(d * s * 0.22, s * 0.7); ctx.stroke(); } else { L(0, hy, -s * 0.18, s * 0.7); L(0, hy, s * 0.18, s * 0.7); }
-  ctx.restore(); }
+  const hy = s * 0.05 + dy; if (sq) for (const d of [-1, 1]) { g.beginPath(); g.moveTo(0, hy); g.lineTo(d * s * 0.3, hy + s * 0.08); g.lineTo(d * s * 0.22, s * 0.7); g.stroke(); } else { L(0, hy, -s * 0.18, s * 0.7); L(0, hy, s * 0.18, s * 0.7); }
+  g.restore(); }
 function pip(px, py, pw, ph) {
   if (!DEMO) { ctx.save(); ctx.translate(px + pw, py); ctx.scale(-pw / vw, ph / vh); ctx.drawImage(video, 0, 0, vw, vh); ctx.restore(); } else { ctx.fillStyle = "#1e293b"; ctx.fillRect(px, py, pw, ph); }
   ctx.strokeStyle = core ? "#5eead4" : "#f87171"; ctx.lineWidth = 3; ctx.strokeRect(px, py, pw, ph); if (!lm) return;
@@ -514,18 +598,20 @@ const ARM = { down: [[0.25, -0.22, 0], [0.27, 0.02, -0.08]], up: [[0.22, -0.68, 
   punch: [[0.2, -0.46, -0.28], [0.2, -0.45, -0.55]], ready: [[0.25, -0.25, -0.05], [0.15, -0.32, -0.12]], guard: [[0.25, -0.25, -0.05], [0.15, -0.58, -0.2]] };
 const POSE_ARM = { up: ["up", "up"], left: ["up", "down"], right: ["down", "up"], tpose: ["side", "side"] };
 const BODY = { 0: [0, -0.62, -0.06], 7: [0.08, -0.63, 0], 8: [-0.08, -0.63, 0], 11: [0.18, -0.48, 0], 12: [-0.18, -0.48, 0], 23: [0.1, 0, 0], 24: [-0.1, 0, 0], 25: [0.11, 0.42, -0.03], 26: [-0.11, 0.42, -0.03], 27: [0.12, 0.84, 0.02], 28: [-0.12, 0.84, 0.02] };
-const dem = { sway: 0, down: 0, a: { 13: [0.25, -0.22, 0], 15: [0.27, 0.02, -0.08], 14: [-0.25, -0.22, 0], 16: [-0.27, 0.02, -0.08] } };
+const dem = { sway: 0, down: 0, kL: 0, kR: 0, jump: 0, a: { 13: [0.25, -0.22, 0], 15: [0.27, 0.02, -0.08], 14: [-0.25, -0.22, 0], 16: [-0.27, 0.02, -0.08] } };
 function synth(dt) {
   const h = mode === "game" && phase === "play" && G.demo ? G.demo(gt) : {};
   let aL = h.L || "down", aR = h.R || "down", down = h.down || 0;
   if (h.pose === "squat") down = 1.2; else if (h.pose && POSE_ARM[h.pose]) [aL, aR] = POSE_ARM[h.pose];
   if (h.px != null) dem.sway += (-h.px / 3.97 - dem.sway) * Math.min(1, dt * 8);
   dem.down += (down - dem.down) * Math.min(1, dt * 12);
+  const kq = Math.min(1, dt * 30); dem.kL += ((h.knee === "L" ? 1 : 0) - dem.kL) * kq; dem.kR += ((h.knee === "R" ? 1 : 0) - dem.kR) * kq; dem.jump += ((h.jump ? 1 : 0) - dem.jump) * kq;
   const k = Math.min(1, dt * 22), tgt = { 13: ARM[aL][0], 15: ARM[aL][1], 14: ARM[aR][0].map((v, i) => i ? v : -v), 16: ARM[aR][1].map((v, i) => i ? v : -v) };
   for (const i in tgt) for (let c = 0; c < 3; c++) dem.a[i][c] += (tgt[i][c] - dem.a[i][c]) * k;
   const w = [], l = [], d = dem.down, kd = Math.min(d, 1);
-  for (let i = 0; i < 33; i++) { let [x, y, z] = dem.a[i] || BODY[i] || [0, -0.6, 0]; const iy = y + (i < 25 ? 0.2 * d : i < 27 ? 0.06 * kd : 0);
-    if (i >= 27) y = 0.84 - 0.34 * kd; else if (i >= 25) { y = 0.42 - 0.16 * kd; z = -0.03 - 0.27 * kd; }
+  for (let i = 0; i < 33; i++) { let [x, y, z] = dem.a[i] || BODY[i] || [0, -0.6, 0]; const kl = i === 25 || i === 27 ? dem.kL : i === 26 || i === 28 ? dem.kR : 0;
+    const iy = y + (i < 25 ? 0.2 * d : i < 27 ? 0.06 * kd : 0) - (i >= 27 ? 0.25 : 0.2) * kl - 0.08 * dem.jump;
+    if (i >= 27) y = 0.84 - 0.34 * kd - 0.3 * kl; else if (i >= 25) { y = 0.42 - 0.16 * kd - 0.22 * kl; z = -0.03 - 0.27 * kd - 0.25 * kl; }
     w.push({ x, y, z }); l.push({ x: 0.5 + (x + dem.sway) * 0.25, y: 0.5 + iy * 0.42, visibility: DEMO_UPPER && i >= 23 ? 0.1 : 0.95 }); }
   return { l, w };
 }
@@ -546,7 +632,8 @@ function loop(ts) {
       if (ts - fpsT > 1000) { fps = Math.round(fpsN * 1000 / (ts - fpsT)); fpsN = 0; fpsT = ts; } }
     if (mode === "calib") updateCalib(dt); else if (mode === "game") tick(dt);
   }
-  const run = mode === "game" && G ? (phase === "play" ? G.run : G.run * 0.3) : 2;
+  const gr = mode === "game" && G ? (typeof G.run === "function" ? (phase === "play" ? G.run() : 0) : G.run) : 0;
+  const run = mode === "game" && G ? (phase === "play" ? gr : gr * 0.3) : 2;
   trackTex.offset.y += run * dt / 4; for (const g of trees) { g.position.z += run * dt; if (g.position.z > 8) g.position.z -= 92; }
   updateAvatar(); updateParts(dt);
   if (mode === "game" && G) G.cam(); else { cam.position.set(0, 2.4, 5.6); cam.lookAt(0, 1.2, -6); }
