@@ -332,7 +332,8 @@ function analyze() {
   const ls = Q(11), rs = Q(12), lh = Q(23), rh = Q(24);
   core = [ls, rs, lh, rh].every(ok); kneesOk = core && ok(Q(25)) && ok(Q(26));
   const shY = (ls.y + rs.y) / 2, hipY = (lh.y + rh.y) / 2;
-  torsoNow = Math.max(hipY - shY, 1); hipNow = { x: 0.4 * (lh.x + rh.x) / 2 + 0.6 * (ls.x + rs.x) / 2, y: hipY };   // 어깨 비중을 높여 몸만 기울여도 이동 noseNow = Q(0).y; hhNow = hipY - noseNow;
+  torsoNow = Math.max(hipY - shY, 1); hipNow = { x: 0.4 * (lh.x + rh.x) / 2 + 0.6 * (ls.x + rs.x) / 2, y: hipY };   // 어깨 비중을 높여 몸만 기울여도 이동
+  noseNow = Q(0).y; hhNow = hipY - noseNow;
   if (baseHip) {
     const tx = Math.max(-1.8, Math.min(1.8, -(hipNow.x - baseHip.x) / baseTorso * 0.5 * GAIN));
     playerX += (tx - playerX) * 0.6;

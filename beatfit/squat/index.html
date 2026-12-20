@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>스쿼트 타워 시험판</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b1020;color:#fff;overflow:hidden;
+    font-family:system-ui,-apple-system,"Noto Sans KR",sans-serif;touch-action:manipulation}
+  video{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+  canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+  .ov{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+    gap:14px;padding:20px;box-sizing:border-box;background:rgba(11,16,32,.9);text-align:center;overflow:auto}
+  .hidden{display:none}
+  h1{margin:0;font-size:34px;letter-spacing:1px}
+  h1 span{color:#5eead4} h1 small{font-size:14px;color:#94a3b8}
+  p{margin:0;line-height:1.55;color:#cbd5e1;font-size:15px;max-width:520px}
+  .row{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+  button{font:inherit;font-size:17px;font-weight:700;padding:14px 20px;border:0;border-radius:14px;
+    background:#5eead4;color:#06281f;cursor:pointer}
+  button.sub{background:#334155;color:#fff}
+  #msg{color:#fbbf24;min-height:22px}
+  #big{font-size:48px;font-weight:800;color:#5eead4}
+  .stats{font-size:18px;color:#e2e8f0}
+</style>
+</head>
+<body>
+<video id="v" playsinline muted></video>
+<canvas id="gl"></canvas>
+<canvas id="c"></canvas>
+
+<div id="start" class="ov">
+  <h1>SQUAT <span>TOWER</span> <small>시험판 v0.1</small></h1>
+  <p>폰을 세워 두고 <b>무릎까지 보이게</b> 2~3m 물러나세요.<br>
+     스쿼트 한 번에 블록이 한 층 쌓여요. <b>깊이 앉을수록</b> 점수가 높아요.<br>
+     빨리 한다고 점수가 늘지 않아요. 10회마다 <b>3초 버티기</b>가 나와요.</p>
+  <div class="row">
+    <button id="bFront">전면 카메라로 시작</button>
+    <button id="bBack" class="sub">후면 카메라로 시작</button>
+  </div>
+  <p id="msg"></p>
+</div>
+
+<div id="result" class="ov hidden">
+  <h1>결과</h1>
+  <div id="big">0</div>
+  <p class="stats" id="stats"></p>
+  <div class="row"><button id="bRetry">한 판 더</button></div>
+</div>
+
+<script>
+  addEventListener("error", e => { const m = document.getElementById("msg"); if (m) m.textContent = "오류: " + (e.message || "스크립트를 불러오지 못했어요"); });
+</script>
+<script type="module">
+import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js";
+
+const VER = "스쿼트 v0.1";
+const DEMO = new URLSearchParams(location.search).has("demo");
+const VISION = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+const MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task";
+
+const BPM = 100, BEAT = 60 / BPM;
+
+const LANES = [-1.2, 0, 1.2], HITW = 0.62, GAIN = 3.6;
+const SMOOTH = 0.6;
+
+const $ = id => document.getElementById(id);
+const video = $("v"), canvas = $("c"), ctx = canvas.getContext("2d"), msg = $("msg");
+
+let W = 0, H = 0, vw = 1280, vh = 720;
+let landmarker = null, ac = null, master = null, noiseBuf = null, delegateName = "";
+let state = "menu";
+let lm = null, wl = null, core = false, kneesOk = false;
+let hipNow = null, torsoNow = 0, noseNow = 0, hhNow = 0, baseHH = 1, lostT = 0;
+let baseTorso = 0, baseHip = null, baseNose = 0, calibT = 0, calibN = 0, cs = null;
+let playerX = 0, hipH = 0.9, duck = false, dropNow = 0, tooClose = false, duckSince = 0, demoT0 = 0;
+let T0 = 0, nextBeat = 0, endBeat = 0, events = [];
+let score = 0, combo = 0, maxCombo = 0, dodged = 0, hits = 0, coins = 0;
+let flash = { text: "", color: "#fff", t: -9 }, hurtT = -9;
+let lastVT = -1, lastFrame = 0, fps = 0, fpsN = 0, fpsT = 0;
+
+/* ================= 3D 장면 ================= */
+const renderer = new THREE.WebGLRenderer({ canvas: $("gl"), antialias: true });
+const scene = new THREE.Scene();
+const SKY = 0x8fd3ff;
+scene.background = new THREE.Color(SKY);
+scene.fog = new THREE.Fog(SKY, 28, 78);
+const cam = new THREE.PerspectiveCamera(60, 1, 0.1, 220);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x4a7a3a, 1.25));
+const sunL = new THREE.DirectionalLight(0xffffff, 1.3); sunL.position.set(4, 10, 6); scene.add(sunL);
+
+const M = (c, o) => new THREE.MeshStandardMaterial(Object.assign({ color: c, roughness: 0.65 }, o || {}));
+const cylG = new THREE.CylinderGeometry(1, 1, 1, 14), sphG = new THREE.SphereGeometry(1, 18, 14);
+
+const grass = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), M(0x5cb85c));
+grass.rotation.x = -Math.PI / 2; grass.position.y = -0.03; scene.add(grass);
+
+const tc = document.createElement("canvas"); tc.width = 256; tc.height = 256;
+{ const t = tc.getContext("2d");
+  t.fillStyle = "#e9c98f"; t.fillRect(0, 0, 256, 256);
+  t.fillStyle = "#dcb777"; t.fillRect(0, 0, 256, 128);
+  t.fillStyle = "rgba(255,255,255,.85)"; t.fillRect(82, 24, 7, 80); t.fillRect(167, 24, 7, 80);
+  t.fillStyle = "#fff"; t.fillRect(0, 0, 9, 256); t.fillRect(247, 0, 9, 256); }
+const trackTex = new THREE.CanvasTexture(tc);
+trackTex.wrapT = THREE.RepeatWrapping; trackTex.repeat.set(1, 55); trackTex.colorSpace = THREE.SRGBColorSpace;
+const track = new THREE.Mesh(new THREE.PlaneGeometry(3.6, 220), M(0xffffff, { map: trackTex }));
+track.rotation.x = -Math.PI / 2; track.position.z = -95; scene.add(track);
+
+const sunBall = new THREE.Mesh(sphG, new THREE.MeshBasicMaterial({ color: 0xfff3a0, fog: false }));
+sunBall.scale.setScalar(7); sunBall.position.set(38, 34, -120); scene.add(sunBall);
+for (let i = 0; i < 9; i++) {                       // 먼 산
+  const h = 14 + (i * 7) % 12;
+  const m = new THREE.Mesh(new THREE.ConeGeometry(16 + (i * 5) % 9, h, 5), M(0x6d93b8, { flatShading: true }));
+  m.position.set(-88 + i * 22, h / 2 - 1, -76 - (i % 3) * 4); scene.add(m);
+}
+const trees = [];
+for (let i = 0; i < 22; i++) {
+  const g = new THREE.Group();
+  const trunk = new THREE.Mesh(cylG, M(0x8b5a2b)); trunk.scale.set(0.16, 1.1, 0.16); trunk.position.y = 0.55;
+  const top = new THREE.Mesh(new THREE.ConeGeometry(0.95, 2.4, 7), M(i % 3 ? 0x2e8b57 : 0x3fa364, { flatShading: true })); top.position.y = 2.2;
+  const top2 = new THREE.Mesh(new THREE.ConeGeometry(0.7, 1.7, 7), top.material); top2.position.y = 3.1;
+  g.add(trunk, top, top2);
+  const side = i % 2 ? 1 : -1;
+  g.position.set(side * (3.2 + ((i * 37) % 60) / 10), 0, -((i * 4.1) % 88));
+  g.scale.setScalar(0.8 + ((i * 13) % 7) / 10);
+  scene.add(g); trees.push(g);
+}
+
+/* ---- 아바타 ---- */
+const av = new THREE.Group(); scene.add(av);
+const skin = M(0xffc9a0), shirt = M(0xf97316), pants = M(0x2563eb), shoe = M(0xfacc15), hairM = M(0x3b2a1a);
+const LIMBS = [[11, 13, 0.06, shirt], [13, 15, 0.05, skin], [12, 14, 0.06, shirt], [14, 16, 0.05, skin],
+               [23, 25, 0.09, pants], [25, 27, 0.07, pants], [24, 26, 0.09, pants], [26, 28, 0.07, pants]];
+const limbs = LIMBS.map(([a, b, r, mat]) => {
+  const m = new THREE.Mesh(cylG, mat), j = new THREE.Mesh(sphG, mat); j.scale.setScalar(r);
+  av.add(m, j); return { m, j, a, b, r };
+});
+const torso = new THREE.Mesh(cylG, shirt), hipBall = new THREE.Mesh(sphG, pants);
+const head = new THREE.Mesh(sphG, skin), hair = new THREE.Mesh(sphG, hairM);
+const shL = new THREE.Mesh(sphG, shirt), shR = new THREE.Mesh(sphG, shirt);
+const hdL = new THREE.Mesh(sphG, skin), hdR = new THREE.Mesh(sphG, skin);
+const ftL = new THREE.Mesh(sphG, shoe), ftR = new THREE.Mesh(sphG, shoe);
+head.scale.setScalar(0.13); hair.scale.set(0.137, 0.125, 0.137);
+shL.scale.setScalar(0.075); shR.scale.setScalar(0.075); hdL.scale.setScalar(0.06); hdR.scale.setScalar(0.06);
+ftL.scale.set(0.075, 0.055, 0.12); ftR.scale.set(0.075, 0.055, 0.12);
+av.add(torso, hipBall, head, hair, shL, shR, hdL, hdR, ftL, ftR);
+const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.42, 24), new THREE.MeshBasicMaterial({ color: 0, transparent: true, opacity: 0.28 }));
+shadow.rotation.x = -Math.PI / 2; shadow.position.y = 0.012; scene.add(shadow);
+av.visible = false;
+
+const UP = new THREE.Vector3(0, 1, 0), P = Array.from({ length: 33 }, () => new THREE.Vector3());
+const v1 = new THREE.Vector3(), v2 = new THREE.Vector3(), vd = new THREE.Vector3();
+function place(m, a, b, rx, rz) {
+  vd.subVectors(b, a); const len = Math.max(vd.length(), 1e-3);
+  m.position.addVectors(a, b).multiplyScalar(0.5);
+  m.quaternion.setFromUnitVectors(UP, vd.divideScalar(len));
+  m.scale.set(rx, len, rz);
+}
+function updateAvatar() {
+  if (!wl) { av.visible = false; return; }
+  av.visible = true;
+  const hTarget = Math.max(wl[27].y, wl[28].y, 0.3) + 0.06;
+  hipH += (hTarget - hipH) * 0.5;
+  for (let i = 0; i < 33; i++) P[i].set(playerX - wl[i].x, hipH - wl[i].y, wl[i].z * 0.5);
+  for (const L of limbs) { place(L.m, P[L.a], P[L.b], L.r, L.r); L.j.position.copy(P[L.b]); }
+  v1.addVectors(P[11], P[12]).multiplyScalar(0.5); v2.addVectors(P[23], P[24]).multiplyScalar(0.5);
+  place(torso, v1, v2, 0.2, 0.12);
+  hipBall.position.copy(v2); hipBall.scale.set(0.2, 0.12, 0.13);
+  head.position.addVectors(P[7], P[8]).multiplyScalar(0.5); head.position.y += 0.02;
+  hair.position.copy(head.position); hair.position.y += 0.025; hair.position.z += 0.02;
+  shL.position.copy(P[11]); shR.position.copy(P[12]); hdL.position.copy(P[15]); hdR.position.copy(P[16]);
+  ftL.position.copy(P[27]); ftL.position.z -= 0.05; ftR.position.copy(P[28]); ftR.position.z -= 0.05;
+  shadow.position.x = playerX;
+}
+
+/* ---- 타워 ---- */
+const TRAVEL = 0, BLOCK_H = 0.27, TOWER_X = 1.5;
+const blockG = new THREE.BoxGeometry(0.95, 0.25, 0.95);
+const blockM = [M(0x94a3b8), M(0x22c55e, { emissive: 0x0a3d1c }), M(0xfacc15, { emissive: 0x6b5200 }), M(0xf472b6, { emissive: 0x5a1238 })];
+let blocks = [];
+const base3 = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.08, 1.3), M(0x475569)); base3.position.set(TOWER_X, 0.04, -0.4); scene.add(base3);
+function addBlock(grade) {
+  const m = new THREE.Mesh(blockG, blockM[grade]);
+  const y = 0.08 + BLOCK_H / 2 + blocks.length * BLOCK_H;
+  m.position.set(TOWER_X + (Math.random() - 0.5) * 0.06, y + 1.6, -0.4); m.rotation.y = (Math.random() - 0.5) * 0.15;
+  m.userData.y = y; scene.add(m); blocks.push(m);
+}
+function clearEvents() { for (const b of blocks) scene.remove(b); blocks = []; events = []; }
+
+/* ---- 스쿼트 감지 ---- */
+let thighNow = 0, baseThigh = 0, depth = 0, sqT = 0;
+let sq = { down: false, max: 0 }, hold = null;
+let stat = { reps: [0, 0, 0], holds: 0, holdTries: 0 };
+function squatDepth() {
+  if (!baseHip || !lm) return 0;
+  if (baseThigh > 0 && kneesOk) return 1 - thighNow / baseThigh;       // 골반~무릎 높이 차가 줄어든 비율
+  return ((noseNow - baseNose) / baseTorso) / 0.85;                     // 무릎이 안 보이면 머리가 내려간 정도로 대신 판정
+}
+function updateSquat(t) {
+  const dt = Math.min(Math.max(t - sqT, 0), 0.2); sqT = t;
+  depth += (squatDepth() - depth) * 0.5;
+  for (const b of blocks) if (b.position.y > b.userData.y) b.position.y = Math.max(b.userData.y, b.position.y - dt * 9);
+  if (baseThigh > 0 && kneesOk && depth < 0.08) baseThigh += (thighNow - baseThigh) * 0.02;
+  if (state !== "play" || ac.currentTime < T0 + 8 * BEAT) { sq.down = false; return; }
+  if (hold) {
+    hold.acc = depth >= 0.3 ? hold.acc + dt : 0;
+    if (hold.acc >= 3) { stat.holds++; score += 200; addBlock(3); say("버티기 성공 +200", "#f9a8d4"); sfx("coin"); hold = null; sq.down = true; sq.max = 0; }
+    else if (ac.currentTime > hold.until) { say("버티기 실패", "#94a3b8"); hold = null; }
+    return;
+  }
+  if (!sq.down && depth > 0.22) { sq.down = true; sq.max = depth; }
+  else if (sq.down) {
+    sq.max = Math.max(sq.max, depth);
+    if (depth < 0.12) { sq.down = false; if (sq.max >= 0.22) onRep(sq.max); }
+  }
+}
+function onRep(max) {
+  const g = max >= 0.55 ? 2 : max >= 0.38 ? 1 : 0;
+  stat.reps[g]++; score += [50, 100, 150][g]; addBlock(g);
+  say(["얕게 +50", "좋아요 +100", "깊게! +150"][g], ["#cbd5e1", "#86efac", "#fde047"][g]); sfx(g === 2 ? "coin" : "dodge");
+  const total = stat.reps[0] + stat.reps[1] + stat.reps[2];
+  if (total % 10 === 0) { hold = { acc: 0, until: ac.currentTime + 9 }; stat.holdTries++; }
+}
+
+function resize() {
+  const d = Math.min(window.devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  canvas.width = W * d; canvas.height = H * d; ctx.setTransform(d, 0, 0, d, 0, 0);
+  renderer.setPixelRatio(d); renderer.setSize(W, H, false);
+  cam.aspect = W / H; cam.fov = W >= H ? 60 : 85; cam.updateProjectionMatrix();
+}
+addEventListener("resize", resize); resize();
+
+/* ================= 시작 ================= */
+async function begin(facing) {
+  try {
+    msg.textContent = "준비 중…";
+    if (!ac) {
+      ac = new (window.AudioContext || window.webkitAudioContext)();
+      master = ac.createGain(); master.gain.value = 0.7; master.connect(ac.destination);
+      noiseBuf = ac.createBuffer(1, Math.floor(ac.sampleRate * 0.2), ac.sampleRate);
+      const d = noiseBuf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    }
+    await ac.resume();
+    if (!DEMO) {
+      document.documentElement.requestFullscreen?.().catch(() => {});
+      try { await screen.orientation?.lock?.("landscape"); } catch (e) {}
+      try { await navigator.wakeLock?.request("screen"); } catch (e) {}
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error("이 주소에서는 카메라를 쓸 수 없어요 (https 필요)");
+      msg.textContent = "카메라 여는 중…";
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false, video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } }
+      });
+      video.srcObject = stream; await video.play();
+      vw = video.videoWidth || 1280; vh = video.videoHeight || 720;
+      if (!landmarker) {
+        msg.textContent = "AI 모델 불러오는 중… (처음 한 번만 몇 초 걸려요)";
+        const { PoseLandmarker, FilesetResolver } = await import(VISION + "/vision_bundle.mjs");
+        const vision = await FilesetResolver.forVisionTasks(VISION + "/wasm");
+        const make = delegate => PoseLandmarker.createFromOptions(vision, {
+          baseOptions: { modelAssetPath: MODEL, delegate }, runningMode: "VIDEO", numPoses: 1,
+          minPoseDetectionConfidence: 0.4, minPosePresenceConfidence: 0.4, minTrackingConfidence: 0.4
+        });
+        try { landmarker = await make("GPU"); delegateName = "GPU"; }
+        catch (e) { landmarker = await make("CPU"); delegateName = "CPU"; }
+      }
+    } else delegateName = "DEMO";
+    $("start").classList.add("hidden");
+    startCalib();
+  } catch (e) { console.error(e); msg.textContent = "시작 실패: " + (e.message || e); }
+}
+$("bFront").onclick = () => begin("user");
+$("bBack").onclick = () => begin("environment");
+$("bRetry").onclick = () => { $("result").classList.add("hidden"); ac.resume(); startCalib(); };
+
+function resetCalib() { calibT = 0; calibN = 0; cs = { to: 0, hx: 0, hy: 0, ns: 0, hh: 0, th: 0, kn: 0 }; }
+function startCalib() { demoT0 = performance.now() / 1000; clearEvents(); state = "calib"; baseHip = null; playerX = 0; duck = false; resetCalib(); }
+function updateCalib(dt) {
+  if (!core) { resetCalib(); return; }
+  tooClose = torsoNow > 0.38 * vh;
+  const r = cs.ref;
+  if (tooClose || !r || Math.abs(torsoNow - r.to) / r.to > 0.08 || Math.abs(hipNow.x - r.x) > 0.2 * r.to || Math.abs(noseNow - r.ns) > 0.15 * r.to) {
+    resetCalib(); cs.ref = { to: torsoNow, x: hipNow.x, ns: noseNow }; return;
+  }
+  calibT += dt; calibN++; cs.to += torsoNow; cs.hx += hipNow.x; cs.hy += hipNow.y; cs.ns += noseNow; cs.hh += hhNow; if (kneesOk) { cs.th += thighNow; cs.kn++; }
+  if (calibT > 2) {
+    baseTorso = cs.to / calibN; baseHip = { x: cs.hx / calibN, y: cs.hy / calibN }; baseNose = cs.ns / calibN; baseHH = Math.max(cs.hh / calibN, 1); baseThigh = cs.kn > calibN * 0.8 ? cs.th / cs.kn : 0;
+    startGame();
+  }
+}
+function startGame() {
+  score = 0; combo = 0; maxCombo = 0; clearEvents();
+  stat = { reps: [0, 0, 0], holds: 0, holdTries: 0 }; hold = null; sq = { down: false, max: 0 };
+  T0 = ac.currentTime + 0.15; nextBeat = 0; endBeat = 8 + 125;       // 준비 8박 + 75초
+  state = "play";
+}
+
+/* ================= 소리 ================= */
+function env(t, peak, dur) { const g = ac.createGain(); g.gain.setValueAtTime(peak, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + dur); g.connect(master); return g; }
+function kick(t) { const o = ac.createOscillator(); o.type = "sine"; o.frequency.setValueAtTime(150, t);
+  o.frequency.exponentialRampToValueAtTime(45, t + 0.12); o.connect(env(t, 0.9, 0.18)); o.start(t); o.stop(t + 0.2); }
+function noise(t, peak, dur, hp) { const s = ac.createBufferSource(); s.buffer = noiseBuf;
+  const f = ac.createBiquadFilter(); f.type = "highpass"; f.frequency.value = hp;
+  s.connect(f); f.connect(env(t, peak, dur)); s.start(t); s.stop(t + dur + 0.02); }
+function tone(t, freq, dur, peak, type) { const o = ac.createOscillator(); o.type = type || "triangle";
+  o.frequency.value = freq; o.connect(env(t, peak, dur)); o.start(t); o.stop(t + dur + 0.02); }
+const BASS = [55, 55, 65.4, 49, 55, 55, 73.4, 65.4], LEAD = [440, 523.3, 659.3, 523.3, 587.3, 523.3, 440, 392];
+function scheduleBeats() {
+  while (nextBeat < endBeat && T0 + nextBeat * BEAT < ac.currentTime + 0.25) {
+    const t = T0 + nextBeat * BEAT, b = nextBeat;
+    kick(t); noise(t + BEAT / 2, 0.15, 0.04, 7000); tone(t, BASS[b % 8], 0.25, 0.35);
+    if (b >= 8) tone(t + BEAT / 2, LEAD[b % 8], 0.12, 0.08, "square");
+    if (b >= 4 && b < 8) tone(t, 880, 0.1, 0.25, "square");
+    nextBeat++;
+  }
+}
+function sfx(kind) { const t = ac.currentTime;
+  if (kind === "dodge") { tone(t, 1046, 0.1, 0.22, "sine"); tone(t + 0.06, 1568, 0.14, 0.22, "sine"); }
+  else if (kind === "coin") { tone(t, 1318, 0.08, 0.2, "square"); tone(t + 0.07, 1760, 0.16, 0.2, "square"); }
+  else { tone(t, 110, 0.3, 0.4, "sawtooth"); noise(t, 0.5, 0.2, 400); } }
+
+/* ================= 자세 분석 ================= */
+function analyze() {
+  core = kneesOk = false;
+  if (!lm) return;
+  const Q = i => ({ x: lm[i].x * vw, y: lm[i].y * vh, v: lm[i].visibility ?? 1 });
+  const ok = p => p.v > 0.4 && p.y > 0 && p.y < vh && p.x > 0 && p.x < vw;
+  const ls = Q(11), rs = Q(12), lh = Q(23), rh = Q(24);
+  core = [ls, rs, lh, rh].every(ok); kneesOk = core && ok(Q(25)) && ok(Q(26));
+  const shY = (ls.y + rs.y) / 2, hipY = (lh.y + rh.y) / 2;
+  torsoNow = Math.max(hipY - shY, 1); hipNow = { x: 0.4 * (lh.x + rh.x) / 2 + 0.6 * (ls.x + rs.x) / 2, y: hipY };   // 어깨 비중을 높여 몸만 기울여도 이동
+  noseNow = Q(0).y; hhNow = hipY - noseNow; thighNow = (Q(25).y + Q(26).y) / 2 - hipY;
+  if (baseHip) {
+    const tx = Math.max(-1.8, Math.min(1.8, -(hipNow.x - baseHip.x) / baseTorso * 0.5 * GAIN));
+    playerX += (tx - playerX) * 0.6;
+    const drop = (noseNow - baseNose) / baseTorso;
+    const bend = 1 - hhNow / baseHH;                  // 허리를 굽히면 머리~골반 간격이 줄어듦
+    const lvl = Math.max(drop / 0.24, bend / 0.18);   // 1 이상이면 숙인 것: 앉기(머리 내려감) 또는 굽히기(상체 접힘)
+    dropNow = lvl;
+    const was = duck;
+    duck = duck ? lvl > 0.6 : lvl > 1;
+    const tnow = performance.now() / 1000;
+    if (duck && !was) duckSince = tnow;
+    if (!duck) {                                      // 서 있을 때: 몸 크기·머리 높이 기준을 천천히 보정
+      baseTorso += (torsoNow - baseTorso) * 0.02;
+      if (lvl < 0.45 && drop > -0.12) { baseNose += (noseNow - baseNose) * 0.03; baseHH += (hhNow - baseHH) * 0.03; }
+    } else if (tnow - duckSince > 4) { baseNose = noseNow; baseTorso = torsoNow; baseHH = Math.max(hhNow, 1); duck = false; }   // 4초 넘게 숙임이면 기준이 틀어진 것
+  }
+}
+
+/* ================= 게임 진행 ================= */
+function say(text, color) { flash = { text, color, t: ac.currentTime }; }
+function updatePlay(dt) {
+  scheduleBeats();
+  if (ac.currentTime > T0 + endBeat * BEAT) finish();
+}
+function finish() {
+  state = "result";
+  const total = stat.reps[0] + stat.reps[1] + stat.reps[2];
+  $("big").textContent = blocks.length + "층 · " + score + "점";
+  $("stats").innerHTML = `스쿼트 ${total}회 — 얕게 ${stat.reps[0]} · 보통 ${stat.reps[1]} · 깊게 ${stat.reps[2]}<br>버티기 ${stat.holds}/${stat.holdTries} · 판정 방식: ${baseThigh > 0 ? "무릎 높이" : "머리 높이(무릎 안 보임)"}`;
+  $("result").classList.remove("hidden");
+}
+
+/* ================= 2D HUD ================= */
+const BONES = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28]];
+function text(t, x, y, size, color, align) {
+  ctx.font = `800 ${size}px system-ui,sans-serif`; ctx.textAlign = align || "center"; ctx.textBaseline = "middle";
+  ctx.lineWidth = size * 0.16; ctx.strokeStyle = "rgba(0,0,0,.6)"; ctx.lineJoin = "round"; ctx.strokeText(t, x, y);
+  ctx.fillStyle = color || "#fff"; ctx.fillText(t, x, y);
+}
+function drawCamera(px, py, pw, ph) {
+  if (!DEMO) { ctx.save(); ctx.translate(px + pw, py); ctx.scale(-pw / vw, ph / vh); ctx.drawImage(video, 0, 0, vw, vh); ctx.restore(); }
+  else { ctx.fillStyle = "#1e293b"; ctx.fillRect(px, py, pw, ph); }
+  ctx.strokeStyle = core ? "#5eead4" : "#f87171"; ctx.lineWidth = 3; ctx.strokeRect(px, py, pw, ph);
+  if (!lm) return;
+  const X = x => px + (1 - x) * pw, Y = y => py + y * ph;
+  ctx.strokeStyle = "#5eead4"; ctx.lineWidth = Math.max(2, ph * 0.014); ctx.lineCap = "round";
+  for (const [a, b] of BONES) {
+    if ((lm[a].visibility ?? 1) < 0.4 || (lm[b].visibility ?? 1) < 0.4) continue;
+    ctx.beginPath(); ctx.moveTo(X(lm[a].x), Y(lm[a].y)); ctx.lineTo(X(lm[b].x), Y(lm[b].y)); ctx.stroke();
+  }
+}
+function drawHud() {
+  ctx.clearRect(0, 0, W, H);
+  if (state === "menu" || state === "result") return;
+  const u = Math.min(W, H), now = ac.currentTime;
+  { // 깊이 게이지
+    const gx = 22, gy = H * 0.22, gw = u * 0.07, gh = H * 0.56, top = 0.75, v = Math.max(0, Math.min(1, depth / top));
+    ctx.fillStyle = "rgba(0,0,0,.45)"; ctx.fillRect(gx, gy, gw, gh);
+    ctx.fillStyle = depth >= 0.55 ? "#facc15" : depth >= 0.38 ? "#22c55e" : depth >= 0.22 ? "#94a3b8" : "#e2e8f0";
+    ctx.fillRect(gx, gy, gw, gh * v);
+    for (const [th, lb] of [[0.22, "얕게"], [0.38, "보통"], [0.55, "깊게"]]) {
+      const y = gy + gh * th / top; ctx.fillStyle = "#fff"; ctx.fillRect(gx - 4, y, gw + 8, 3);
+      text(lb, gx + gw + 10, y, u * 0.035, "#fff", "left");
+    }
+    text("깊이", gx + gw / 2, gy - u * 0.035, u * 0.04, "#fff");
+  }
+  if (state === "calib") {
+    text(!core ? "카메라에 상체가 보이게 서 주세요" : tooClose ? "너무 가까워요, 뒤로 물러나세요" : calibT > 0.3 ? "좋아요! 그대로 가만히 서 계세요" : "자리를 잡고 2초간 가만히 서 주세요", W / 2, H * 0.1, u * 0.06, core && !tooClose ? "#5eead4" : "#fbbf24");
+    if (core) text(kneesOk ? "무릎까지 보여요 (정확한 판정)" : "무릎이 안 보여요 → 머리 높이로 판정 (덜 정확)", W / 2, H * 0.26, u * 0.04, kneesOk ? "#5eead4" : "#fca5a5");
+    const bw = W * 0.5, p = Math.min(calibT / 2, 1);
+    ctx.fillStyle = "rgba(0,0,0,.35)"; ctx.fillRect((W - bw) / 2, H * 0.17, bw, 12);
+    ctx.fillStyle = "#5eead4"; ctx.fillRect((W - bw) / 2, H * 0.17, bw * p, 12);
+    const ph = H * 0.36, pw = ph * vw / vh; drawCamera(W - pw - 14, H - ph - 14, pw, ph);
+  } else {
+    const beatF = (now - T0) / BEAT, left = Math.max(0, Math.ceil((T0 + endBeat * BEAT - now)));
+    text(String(score), W / 2, u * 0.07, u * 0.075, "#fff");
+    text(blocks.length + "층", W - 18, u * 0.07, u * 0.07, "#fde047", "right");
+    text(left + "초", W - 18, u * 0.16, u * 0.045, "#e2e8f0", "right");
+    if (beatF < 8) text(beatF < 4 ? "준비!" : beatF < 7 ? String(7 - Math.floor(beatF)) : "GO!", W / 2, H * 0.4, u * 0.2, "#fff");
+    else if (hold) {
+      text("버티기! 앉은 채로 3초", W / 2, H * 0.24, u * 0.08, "#f9a8d4");
+      const bw = W * 0.4; ctx.fillStyle = "rgba(0,0,0,.4)"; ctx.fillRect((W - bw) / 2, H * 0.31, bw, 16);
+      ctx.fillStyle = "#f472b6"; ctx.fillRect((W - bw) / 2, H * 0.31, bw * Math.min(hold.acc / 3, 1), 16);
+    } else text((beatF % 5) < 3 ? "천천히 내려가기 ↓" : "올라오기 ↑", W / 2, H * 0.2, u * 0.055, "rgba(255,255,255,.85)");
+    const ft = now - flash.t;
+    if (ft < 0.8) { ctx.globalAlpha = 1 - ft / 0.8; text(flash.text, W / 2, H * 0.48 - ft * 40, u * 0.1, flash.color); ctx.globalAlpha = 1; }
+    const pw = W * 0.15, ph = pw * vh / vw; drawCamera(W - pw - 12, H - ph - 12, pw, ph);
+    if (!core) text("화면 밖으로 나갔어요", W / 2, H * 0.92, u * 0.05, "#f87171");
+  }
+  text(`${VER} · ${fps}fps · ${delegateName} · 깊이 ${Math.round(depth * 100)}% · 판정 ${baseThigh > 0 && kneesOk ? "무릎" : "머리"}`, 22 + u * 0.2, H - 14, Math.max(12, u * 0.028), "#fff", "left");
+}
+
+/* ================= 데모용 가짜 자세 ================= */
+const STAND = { 0: [0, -0.62, -0.06], 7: [0.08, -0.63, 0], 8: [-0.08, -0.63, 0], 11: [0.18, -0.48, 0], 12: [-0.18, -0.48, 0],
+  13: [0.25, -0.22, 0], 14: [-0.25, -0.22, 0], 15: [0.27, 0.02, -0.08], 16: [-0.27, 0.02, -0.08], 23: [0.1, 0, 0], 24: [-0.1, 0, 0],
+  25: [0.11, 0.42, -0.03], 26: [-0.11, 0.42, -0.03], 27: [0.12, 0.84, 0.02], 28: [-0.12, 0.84, 0.02] };
+function synth(t) {
+  const on = t - demoT0 > 3.5, sway = 0, cyc = Math.floor(t / 3), dk = on && (t % 3) > 1.2 && (t % 3) < 2.4, amp = [0.8, 1.3, 1.75][cyc % 3], w = [], l = [];
+  for (let i = 0; i < 33; i++) {
+    const s = STAND[i] || [0, -0.6, 0]; let [x, y, z] = s;
+    if (dk) { if (i >= 27) y = 0.5; else if (i >= 25) { y = 0.26; z = -0.3; } else if (i < 23) { y = y * 0.8; z -= 0.2; } }
+    
+    w.push({ x, y, z });
+    const down = dk ? (i < 25 ? 0.2 * amp : i < 27 ? 0.06 : 0) : 0;
+    l.push({ x: 0.5 + (x + sway) * 0.25, y: 0.5 + (s[1] + down) * 0.42, visibility: 0.95 });
+  }
+  return { l, w };
+}
+
+/* ================= 메인 루프 ================= */
+function ema(prev, raw, keys) {
+  if (!raw) return null;
+  if (!prev || prev.length !== raw.length) return raw.map(q => Object.assign({}, q));
+  return raw.map((q, i) => { const o = { visibility: q.visibility };
+    for (const k of keys) o[k] = prev[i][k] + (q[k] - prev[i][k]) * SMOOTH; return o; });
+}
+function loop(ts) {
+  const dt = Math.min((ts - lastFrame) / 1000, 0.1); lastFrame = ts;
+  if (state !== "menu") {
+    let got = false, rl = null, rw = null;
+    if (DEMO) { const s = synth(ts / 1000); rl = s.l; rw = s.w; got = true; }
+    else if (landmarker && video.readyState >= 2 && video.currentTime !== lastVT) {
+      lastVT = video.currentTime; got = true;
+      try { const r = landmarker.detectForVideo(video, performance.now());
+        rl = r.landmarks?.[0] || null; rw = r.worldLandmarks?.[0] || null; } catch (e) {}
+    }
+    if (got) {
+      lm = ema(lm, rl, ["x", "y"]); wl = lm ? ema(wl, rw, ["x", "y", "z"]) : null;
+      if (!lm && state === "play" && baseHip) { if (!lostT) lostT = ts; if (ts - lostT < 1500) { duck = true; dropNow = 2; } else duck = false; }
+      else lostT = 0;
+      analyze(); updateSquat(ts / 1000); fpsN++;
+      if (ts - fpsT > 1000) { fps = Math.round(fpsN * 1000 / (ts - fpsT)); fpsN = 0; fpsT = ts; }
+    }
+    if (state === "calib") updateCalib(dt);
+    else if (state === "play") updatePlay(dt);
+  }
+  // 달리는 느낌: 바닥·나무가 계속 다가옴
+  const run = 0;
+  trackTex.offset.y += run * dt / 4;
+  for (const g of trees) { g.position.z += run * dt; if (g.position.z > 8) g.position.z -= 92; }
+  updateAvatar();
+  const cx = playerX * 0.15;
+  const th = blocks.length * BLOCK_H; cam.position.set(0.75, 1.8 + th * 0.6, 5.2 + th * 0.55); cam.lookAt(0.75, 1.0 + th * 0.5, 0);
+  renderer.render(scene, cam);
+  drawHud();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

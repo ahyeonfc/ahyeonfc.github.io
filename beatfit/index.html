@@ -30,7 +30,7 @@
 <canvas id="c"></canvas>
 
 <div id="start" class="ov">
-  <h1>BEAT<span>FIT</span> 3D <small>v0.8</small></h1>
+  <h1>BEAT<span>FIT</span> 3D <small>v0.9</small></h1>
   <p>폰을 세워 두고 상체가 보이게 2m쯤 물러나세요.<br>
      <b>빨간 바위</b>가 날아오면 <b>옆으로 움직여</b> 피하고,<br>
      <b>보라색 막대</b>가 오면 <b>앉아서(숙여서)</b> 피하세요. 동전은 먹으면 보너스!</p>
@@ -54,7 +54,7 @@
 <script type="module">
 import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js";
 
-const VER = "v0.8";
+const VER = "v0.9";
 const DEMO = new URLSearchParams(location.search).has("demo");
 const VISION = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
 const MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task";
@@ -310,7 +310,8 @@ function analyze() {
   const ls = Q(11), rs = Q(12), lh = Q(23), rh = Q(24);
   core = [ls, rs, lh, rh].every(ok); kneesOk = core && ok(Q(25)) && ok(Q(26));
   const shY = (ls.y + rs.y) / 2, hipY = (lh.y + rh.y) / 2;
-  torsoNow = Math.max(hipY - shY, 1); hipNow = { x: 0.4 * (lh.x + rh.x) / 2 + 0.6 * (ls.x + rs.x) / 2, y: hipY };   // 어깨 비중을 높여 몸만 기울여도 이동 noseNow = Q(0).y; hhNow = hipY - noseNow;
+  torsoNow = Math.max(hipY - shY, 1); hipNow = { x: 0.4 * (lh.x + rh.x) / 2 + 0.6 * (ls.x + rs.x) / 2, y: hipY };   // 어깨 비중을 높여 몸만 기울여도 이동
+  noseNow = Q(0).y; hhNow = hipY - noseNow;
   if (baseHip) {
     const tx = Math.max(-1.8, Math.min(1.8, -(hipNow.x - baseHip.x) / baseTorso * 0.5 * GAIN));
     playerX += (tx - playerX) * 0.6;
