@@ -40,14 +40,14 @@
 <canvas id="c"></canvas>
 
 <div id="home" class="ov"><div class="wrap">
-  <div class="brand">BEAT<span>FIT</span><small>v1.3 웹 시험판</small></div>
+  <div class="brand">BEAT<span>FIT</span><small>v1.4 웹 시험판</small></div>
   <p class="sub">폰을 세워 두고 몸으로 하는 운동 게임. <b>어깨만 보여도</b> 할 수 있어요. 폰을 <b>세로로 세우면</b> 더 넓게 잡혀요. 시작한 뒤 자리에서 2초간 가만히 서 있으면 돼요.</p>
   <button id="bCourse" class="primary"><span>오늘의 코스 시작</span><small id="courseInfo">5게임 · 약 6분</small></button>
   <div id="cards" class="grid"></div>
   <div class="row">
     <label><input type="radio" name="cam" value="user" checked> 전면 카메라</label>
     <label><input type="radio" name="cam" value="environment"> 후면 카메라 (TV 연결 시)</label>
-    <select id="camSel" class="hidden" style="font:inherit;background:#151c33;color:#e8ecf7;border:1px solid #26304f;border-radius:10px;padding:6px 8px"></select>
+    <button id="bCam" style="background:#26304f;border-radius:10px;padding:8px 12px;font-weight:700;font-size:14px">카메라 맞추기 (0.6배 넓은 화면 찾기)</button>
   </div>
   <details style="background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;font-size:14px;line-height:1.6;color:var(--dim)">
     <summary style="color:var(--text);font-weight:700;cursor:pointer">처음이라면 30초만 읽어 주세요</summary>
@@ -57,8 +57,21 @@
     4. 주변에 부딪힐 물건이 없는지 확인하고, 무릎이나 허리가 불편하면 바로 멈추세요.<br>
     <span style="color:var(--mint)">카메라 영상은 이 폰 안에서만 처리되고, 저장하거나 어디로도 보내지 않아요.</span>
   </details>
+  <p id="camNow" class="sub"></p>
   <p id="rec" class="sub"></p>
   <p id="msg"></p>
+</div></div>
+
+<div id="camSetup" class="ov hidden"><div class="wrap">
+  <h2>카메라 맞추기</h2>
+  <p class="sub">"다음 카메라"를 눌러 가며 <b>가장 넓게 보이는 화면</b>을 고르세요. 폰의 0.6배(초광각) 렌즈는 보통 후면 카메라 중 하나로 나와요.<br>
+     후면 카메라를 쓰면 폰 화면이 반대쪽을 향하니, 화면은 TV에 연결해서 봐야 해요.</p>
+  <video id="pv" playsinline muted style="position:static;width:100%;height:auto;max-height:52vh;opacity:1;background:#000;border-radius:14px;object-fit:contain;pointer-events:auto"></video>
+  <p id="camMsg" class="sub" style="color:var(--mint)"></p>
+  <div style="display:flex;gap:10px">
+    <button id="bCamNext" class="primary" style="flex:1;background:#334155;color:#fff;font-size:18px"><span>다음 카메라</span></button>
+    <button id="bCamOk" class="primary" style="flex:1;font-size:18px"><span>이 카메라로 정하기</span></button>
+  </div>
 </div></div>
 
 <div id="result" class="ov hidden"><div class="wrap">
@@ -76,7 +89,7 @@
 <script type="module">
 import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js";
 
-const VER = "v1.3";
+const VER = "v1.4";
 const DEMO = new URLSearchParams(location.search).has("demo");
 const DEMO_UPPER = new URLSearchParams(location.search).get("demo") === "upper";   // 시험용: 골반 아래가 안 보이는 상황
 const VISION = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
@@ -533,12 +546,7 @@ async function begin(ids) {
       noiseBuf = ac.createBuffer(1, Math.floor(ac.sampleRate * 0.2), ac.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
     await ac.resume();
     if (!DEMO) { document.documentElement.requestFullscreen?.().catch(() => {}); try { await navigator.wakeLock?.request("screen"); } catch (e) {}
-      if (!video.srcObject) { if (!navigator.mediaDevices?.getUserMedia) throw new Error("이 주소에서는 카메라를 쓸 수 없어요 (https 필요)"); msg.textContent = "카메라 여는 중…";
-        const facing = document.querySelector('input[name="cam"]:checked').value, pick = camId ? { deviceId: { exact: camId } } : { facingMode: facing };
-        video.srcObject = await navigator.mediaDevices.getUserMedia({ audio: false, video: Object.assign({ width: { ideal: 1280 }, height: { ideal: 720 } }, pick) }); fillCams();
-        await video.play(); vw = video.videoWidth || 1280; vh = video.videoHeight || 720;
-        try { const tr = video.srcObject.getVideoTracks()[0], cap = tr.getCapabilities?.() || {};          // 가능한 기기에서는 가장 넓은 화각으로
-          if (cap.zoom && cap.zoom.min < (tr.getSettings().zoom || 1)) await tr.applyConstraints({ advanced: [{ zoom: cap.zoom.min }] }); } catch (e) {} }
+      if (!video.srcObject) { msg.textContent = "카메라 여는 중…"; await openCam(); }
       if (!landmarker) { msg.textContent = "AI 모델 불러오는 중… (처음 한 번만 몇 초 걸려요)";
         const { PoseLandmarker, FilesetResolver } = await import(VISION + "/vision_bundle.mjs"); const vision = await FilesetResolver.forVisionTasks(VISION + "/wasm");
         const make = delegate => PoseLandmarker.createFromOptions(vision, { baseOptions: { modelAssetPath: MODEL, delegate }, runningMode: "VIDEO", numPoses: 1,
@@ -551,12 +559,37 @@ async function begin(ids) {
 function todayCourse() { const d = Math.floor(Date.now() / 864e5 + 0.375);                    // 한국 시간 기준 날짜 번호
   return [["rhythm", "wall"][d % 2], ["punch", "catch", "keeper"][d % 3], "squat", ["dodge", "sprint", "rope"][d % 3], "stretch"]; }
 $("bCourse").onclick = () => begin(todayCourse());
-let camId = "";
+let camId = ""; try { camId = localStorage.getItem("beatfit.cam") || ""; } catch (e) {}
+let cams = [], camInfo = "";
 function stopCam() { try { video.srcObject?.getTracks().forEach(t => t.stop()); } catch (e) {} video.srcObject = null; }
-async function fillCams() { try { const ds = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "videoinput" && d.label); if (ds.length < 2) return;
-    const sel = $("camSel"); sel.innerHTML = '<option value="">카메라 직접 고르기 (넓게 잡히는 것 찾기)</option>' + ds.map((d, i) => `<option value="${d.deviceId}">${i + 1}. ${d.label.replace(/[<>&]/g, "")}</option>`).join(""); sel.value = camId; sel.classList.remove("hidden"); } catch (e) {} }
-$("camSel").onchange = e => { camId = e.target.value; stopCam(); };
-for (const r of document.querySelectorAll('input[name="cam"]')) r.onchange = () => { camId = ""; $("camSel").value = ""; stopCam(); };
+async function openCam() {                                    // 고른 카메라(없으면 전면/후면 기본)를 열고 가장 넓은 화각으로 맞춘다
+  if (!navigator.mediaDevices?.getUserMedia) throw new Error("이 주소에서는 카메라를 쓸 수 없어요 (https 필요)");
+  const facing = document.querySelector('input[name="cam"]:checked').value, size = { width: { ideal: 1280 }, height: { ideal: 720 } };
+  const get = pick => navigator.mediaDevices.getUserMedia({ audio: false, video: Object.assign({}, size, pick) });
+  let stream;
+  if (camId) { try { stream = await get({ deviceId: { exact: camId } }); } catch (e) { camId = ""; try { localStorage.removeItem("beatfit.cam"); } catch (e2) {} } }   // 저장한 카메라가 사라졌으면 기본으로
+  if (!stream) stream = await get({ facingMode: facing });
+  video.srcObject = stream; await video.play(); vw = video.videoWidth || 1280; vh = video.videoHeight || 720;
+  const tr = stream.getVideoTracks()[0]; let zoom = "";
+  try { const cap = tr.getCapabilities?.() || {}; if (cap.zoom && cap.zoom.min < (tr.getSettings().zoom || 1)) { await tr.applyConstraints({ advanced: [{ zoom: cap.zoom.min }] }); zoom = ` · 줌 ${cap.zoom.min}배`; } } catch (e) {}
+  try { cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "videoinput" && d.label); } catch (e) { cams = []; }
+  const id = tr.getSettings().deviceId, n = cams.findIndex(d => d.deviceId === id);
+  camInfo = `${n >= 0 ? n + 1 : "?"} / ${cams.length || "?"}번 카메라 · ${/front|user|전면/i.test(tr.label) ? "전면" : /back|environment|후면/i.test(tr.label) ? "후면" : "방향 미상"} · ${vw}x${vh}${zoom}`;
+  return n;
+}
+async function camSetup(step) {
+  try { $("camMsg").textContent = "카메라 여는 중…";
+    if (step && cams.length > 1) { const cur = cams.findIndex(d => d.deviceId === video.srcObject?.getVideoTracks()[0]?.getSettings().deviceId); camId = cams[(Math.max(cur, 0) + 1) % cams.length].deviceId; stopCam(); }
+    if (!video.srcObject) await openCam();
+    $("pv").srcObject = video.srcObject; await $("pv").play().catch(() => {});
+    $("camMsg").textContent = camInfo; $("bCamNext").disabled = cams.length < 2; $("bCamNext").style.opacity = cams.length < 2 ? 0.4 : 1;
+  } catch (e) { $("camMsg").textContent = "카메라를 열 수 없어요: " + (e.message || e); }
+}
+$("bCam").onclick = () => { $("home").classList.add("hidden"); $("camSetup").classList.remove("hidden"); camSetup(false); };
+$("bCamNext").onclick = () => camSetup(true);
+$("bCamOk").onclick = () => { const id = video.srcObject?.getVideoTracks()[0]?.getSettings().deviceId; if (id) { camId = id; try { localStorage.setItem("beatfit.cam", id); } catch (e) {} }
+  $("pv").srcObject = null; $("camSetup").classList.add("hidden"); $("home").classList.remove("hidden"); $("camNow").textContent = camInfo ? "선택한 카메라: " + camInfo : ""; };
+for (const r of document.querySelectorAll('input[name="cam"]')) r.onchange = () => { camId = ""; try { localStorage.removeItem("beatfit.cam"); } catch (e) {} $("camNow").textContent = ""; stopCam(); };
 $("bHome").onclick = () => { $("result").classList.add("hidden"); $("home").classList.remove("hidden"); mode = "home"; drawHome(); };
 drawHome();
 
