@@ -4,6 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
 <title>비트핏 - 몸으로 하는 운동 게임</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0b1020">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
 <style>
   :root{--bg:#0b1020;--card:#151c33;--line:#26304f;--mint:#5eead4;--text:#e8ecf7;--dim:#93a0bf}
   html,body{margin:0;height:100%;background:var(--bg);color:var(--text);overflow:hidden;
@@ -40,7 +44,7 @@
 <canvas id="c"></canvas>
 
 <div id="home" class="ov"><div class="wrap">
-  <div class="brand">BEAT<span>FIT</span><small>v1.5 웹 시험판</small></div>
+  <div class="brand">BEAT<span>FIT</span><small>v1.6 웹 시험판</small></div>
   <p class="sub">폰을 세워 두고 몸으로 하는 운동 게임. <b>어깨만 보여도</b> 할 수 있어요. 폰을 <b>세로로 세우면</b> 더 넓게 잡혀요. 시작한 뒤 자리에서 2초간 가만히 서 있으면 돼요.</p>
   <button id="bCourse" class="primary"><span>오늘의 코스 시작</span><small id="courseInfo">5게임 · 약 6분</small></button>
   <div class="row" style="align-items:center;gap:10px">
@@ -91,11 +95,14 @@
 <script>
   addEventListener("error", e => { const m = document.getElementById("msg"); if (m) m.textContent = "오류: " + (e.message || "스크립트를 불러오지 못했어요"); });
 </script>
+<script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/" } }</script>
 <script type="module">
-import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js";
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
-const VER = "v1.5";
+const VER = "v1.6";
 const DEMO = new URLSearchParams(location.search).has("demo");
+const VIEW = DEMO ? new URLSearchParams(location.search).get("view") : null;   // 시험용: 캐릭터를 앞/옆에서 보기
 const DEMO_UPPER = new URLSearchParams(location.search).get("demo") === "upper";   // 시험용: 골반 아래가 안 보이는 상황
 const VISION = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
 const MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task";
@@ -120,6 +127,7 @@ let lastVT = -1, lastFrame = 0, fps = 0, fpsN = 0, fpsT = 0, fpsSum = 0, fpsCnt 
 /* ============================================================ 3D 무대 */
 const renderer = new THREE.WebGLRenderer({ canvas: $("gl"), antialias: true });
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
 const scene = new THREE.Scene(); scene.background = new THREE.Color(0x8fd3ff); scene.fog = new THREE.Fog(0x8fd3ff, 28, 78);
 const cam = new THREE.PerspectiveCamera(60, 1, 0.1, 220);
 const hemi = new THREE.HemisphereLight(0xffffff, 0x4a7a3a, 1.2); scene.add(hemi);
@@ -144,7 +152,17 @@ for (let i = 0; i < 22; i++) { const g = new THREE.Group();
   const top = new THREE.Mesh(new THREE.ConeGeometry(0.95, 2.4, 7), M(i % 3 ? 0x2e8b57 : 0x3fa364, { flatShading: true })); top.position.y = 2.2;
   const top2 = new THREE.Mesh(new THREE.ConeGeometry(0.7, 1.7, 7), top.material); top2.position.y = 3.1; g.add(trunk, top, top2);
   g.position.set((i % 2 ? 1 : -1) * (4.2 + ((i * 37) % 60) / 10), 0, -((i * 4.1) % 88)); g.scale.setScalar(0.8 + ((i * 13) % 7) / 10); scene.add(g); trees.push(g); }
+const sky = new THREE.Mesh(new THREE.SphereGeometry(190, 24, 16), new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false, fog: false, toneMapped: false,
+  uniforms: { top: { value: new THREE.Color() }, bot: { value: new THREE.Color() } },
+  vertexShader: "varying float h; void main(){ h = normalize(position).y; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }",
+  fragmentShader: "uniform vec3 top; uniform vec3 bot; varying float h; void main(){ gl_FragColor = vec4(mix(bot, top, smoothstep(0.0, 0.55, h)), 1.0);\n#include <colorspace_fragment>\n}" }));
+scene.add(sky);
+const cloudM = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85, fog: false }), clouds = [];
+for (let i = 0; i < 7; i++) { const g = new THREE.Group(); for (let k = 0; k < 4; k++) { const b = new THREE.Mesh(sphG, cloudM); b.scale.set(5 + (k * 3 + i) % 4, 2.2 + (k + i) % 2, 3); b.position.set(k * 5 - 7, (k % 2) * 1.2, 0); g.add(b); }
+  g.position.set(-110 + i * 36, 30 + (i * 7) % 16, -120 - (i % 3) * 14); scene.add(g); clouds.push(g); }
+const rimL = new THREE.DirectionalLight(0xbfe0ff, 1.1); rimL.position.set(-4, 5, -8); scene.add(rimL);              // 캐릭터 윤곽을 살리는 뒤쪽 조명
 function setEnv(e) {
+  sky.material.uniforms.bot.value.set(e.sky); sky.material.uniforms.top.value.set(e.sky).offsetHSL(-0.02, 0.04, -0.13); cloudM.color.setScalar(Math.min(1, e.light * 0.95)); rimL.intensity = e.light * 0.9;
   scene.background.set(e.sky); scene.fog.color.set(e.sky); grass.material.color.set(e.grass);
   sunBall.material.color.set(e.sun); hemi.intensity = e.light; sunL.intensity = e.light * 1.25; hills.forEach(h => h.material.color.set(e.hill));
 }
@@ -164,11 +182,55 @@ const torso = new THREE.Mesh(cylG, shirt), hipBall = new THREE.Mesh(sphG, pants)
 const shL = new THREE.Mesh(sphG, shirt), shR = new THREE.Mesh(sphG, shirt), hdL = new THREE.Mesh(sphG, skin), hdR = new THREE.Mesh(sphG, skin), ftL = new THREE.Mesh(sphG, shoe), ftR = new THREE.Mesh(sphG, shoe);
 head.scale.setScalar(0.13); hair.scale.set(0.137, 0.125, 0.137); shL.scale.setScalar(0.075); shR.scale.setScalar(0.075); ftL.scale.set(0.075, 0.055, 0.12); ftR.scale.set(0.075, 0.055, 0.12);
 av.add(torso, hipBall, head, hair, shL, shR, hdL, hdR, ftL, ftR); av.traverse(o => { if (o.isMesh) o.castShadow = true; }); av.visible = false;
+/* ---- 사람 모델: 뼈대를 카메라가 읽은 관절에 맞춰 움직인다 (불러오기 실패 시 도형 캐릭터로 대체) ---- */
+const MODEL_URL = "https://cdn.jsdelivr.net/gh/mrdoob/three.js@r160/examples/models/gltf/Michelle.glb";   // 화면 확인용 임시 모델 (출시 전 교체)
+let rig = null;
+const gloveL = new THREE.Mesh(sphG, gloveM), gloveR = new THREE.Mesh(sphG, gloveM);
+gloveL.visible = gloveR.visible = false; gloveL.castShadow = gloveR.castShadow = true; scene.add(gloveL, gloveR);
+function basis(x, y) { const X = x.clone().normalize(), Z = new THREE.Vector3().crossVectors(X, y).normalize(), Y = new THREE.Vector3().crossVectors(Z, X); return new THREE.Matrix4().makeBasis(X, Y, Z); }
+function setupRig(gltf) {
+  const model = gltf.scene; model.rotation.y = Math.PI; scene.add(model);
+  const tp = (gltf.animations || []).find(a => /t-?pose/i.test(a.name)); if (tp) { const mx = new THREE.AnimationMixer(model); mx.clipAction(tp).play(); mx.update(0); }                       // 화면 안쪽(-Z)을 보게 돌린다
+  const bones = {};
+  model.traverse(o => { if (o.isSkinnedMesh) { o.castShadow = true; o.frustumCulled = false; } if (o.isBone) bones[o.name.replace(/^mixamorig:?/, "")] = o; });
+  model.updateMatrixWorld(true);
+  for (const n of ["Hips", "Neck", "Head", "LeftArm", "LeftForeArm", "LeftHand", "RightArm", "RightForeArm", "RightHand", "LeftUpLeg", "LeftLeg", "LeftFoot", "RightUpLeg", "RightLeg", "RightFoot"]) if (!bones[n]) throw new Error("뼈 없음: " + n);
+  const wp = b => b.getWorldPosition(new THREE.Vector3()), wq = b => b.getWorldQuaternion(new THREE.Quaternion());
+  const chain = (name, child, a, b, leg) => ({ bone: bones[name], restQ: wq(bones[name]), restDir: wp(bones[child]).sub(wp(bones[name])).normalize(), a, b, leg });
+  rig = { model, bones, hips: bones.Hips, hipsRestQ: wq(bones.Hips), hipsRestY: wp(bones.Hips).y,
+    restBasisInv: basis(wp(bones.RightUpLeg).sub(wp(bones.LeftUpLeg)), wp(bones.Neck).sub(wp(bones.Hips))).transpose(),
+    limbs: [chain("LeftUpLeg", "LeftLeg", 23, 25, true), chain("LeftLeg", "LeftFoot", 25, 27, true), chain("RightUpLeg", "RightLeg", 24, 26, true), chain("RightLeg", "RightFoot", 26, 28, true),
+            chain("LeftArm", "LeftForeArm", 11, 13), chain("LeftForeArm", "LeftHand", 13, 15), chain("RightArm", "RightForeArm", 12, 14), chain("RightForeArm", "RightHand", 14, 16)],
+    neck: { bone: bones.Neck, restQ: wq(bones.Neck), restDir: wp(bones.Head).sub(wp(bones.Neck)).normalize() },
+    feet: [bones.LeftFoot, bones.RightFoot].map(b => ({ bone: b, restQ: wq(b), restY: wp(b).y })), y: wp(bones.Hips).y };
+  model.visible = false;
+}
+const _pq = new THREE.Quaternion(), _q = new THREE.Quaternion(), _qt = new THREE.Quaternion(), _d = new THREE.Vector3(), _p = new THREE.Vector3(), _xa = new THREE.Vector3(), _ya = new THREE.Vector3();
+function setWorldQ(bone, qWorld, k) { bone.parent.getWorldQuaternion(_pq).invert(); _q.copy(_pq).multiply(qWorld); bone.quaternion.slerp(_q, k); }
+function setHips(r, x, y, z) { r.hips.parent.updateWorldMatrix(true, false); r.hips.position.copy(r.hips.parent.worldToLocal(_p.set(x, y, z))); }
+function updateRig(glove, tn, jy) {
+  const r = rig, K = 0.45;
+  v1.addVectors(J[11], J[12]).multiplyScalar(0.5); v2.addVectors(J[23], J[24]).multiplyScalar(0.5);            // 어깨 중심, 골반 중심
+  _xa.subVectors(J[24], J[23]).add(_d.subVectors(J[12], J[11])); _ya.subVectors(v1, v2);
+  if (_xa.lengthSq() > 1e-6 && _ya.lengthSq() > 1e-6) { _qt.setFromRotationMatrix(basis(_xa, _ya).multiply(r.restBasisInv)).multiply(r.hipsRestQ); setWorldQ(r.hips, _qt, K); }
+  for (const L of r.limbs) {
+    _d.subVectors(J[L.b], J[L.a]); if (L.leg) _d.z = (wl[L.b].z - wl[L.a].z) * 0.9;                             // 다리는 무릎이 앞으로 나오는 깊이를 살린다
+    if (_d.lengthSq() < 1e-6) continue; _qt.setFromUnitVectors(L.restDir, _d.normalize()).multiply(L.restQ); setWorldQ(L.bone, _qt, K);
+  }
+  _d.addVectors(J[7], J[8]).multiplyScalar(0.5).sub(v1); if (_d.lengthSq() > 1e-6) { _qt.setFromUnitVectors(r.neck.restDir, _d.normalize()).multiply(r.neck.restQ); setWorldQ(r.neck.bone, _qt, K * 0.6); }
+  for (const f of r.feet) setWorldQ(f.bone, f.restQ, K);                                                         // 발바닥은 바닥과 평행하게
+  setHips(r, v2.x, r.y, 0); r.model.updateMatrixWorld(true);
+  let low = Infinity; for (const f of r.feet) low = Math.min(low, f.bone.getWorldPosition(_p).y - f.restY);      // 더 낮은 발이 바닥에 닿게 골반 높이를 맞춘다
+  r.y -= low * 0.6; setHips(r, v2.x, r.y + jy, 0);
+  gloveL.visible = gloveR.visible = !!glove;
+  if (glove) { r.bones.LeftHand.getWorldPosition(gloveL.position); r.bones.RightHand.getWorldPosition(gloveR.position);
+    gloveL.scale.setScalar(0.1 * (1 + Math.max(0, 1 - (tn - hand.L.last) / 0.2) * 0.9)); gloveR.scale.setScalar(0.1 * (1 + Math.max(0, 1 - (tn - hand.R.last) / 0.2) * 0.9)); }
+}
 const UP = new THREE.Vector3(0, 1, 0), J = Array.from({ length: 33 }, () => new THREE.Vector3()), v1 = new THREE.Vector3(), v2 = new THREE.Vector3(), vd = new THREE.Vector3();
 function place(m, a, b, rx, rz) { vd.subVectors(b, a); const len = Math.max(vd.length(), 1e-3); m.position.addVectors(a, b).multiplyScalar(0.5);
   m.quaternion.setFromUnitVectors(UP, vd.divideScalar(len)); m.scale.set(rx, len, rz); }
 function updateAvatar() {
-  if (!wl || mode === "home" || mode === "result") { av.visible = false; return; }
+  if (!wl || mode === "home" || mode === "result") { av.visible = false; if (rig) rig.model.visible = false; gloveL.visible = gloveR.visible = false; return; }
   av.visible = true;
   hipH += (Math.max(wl[27].y, wl[28].y, 0.3) + 0.06 - hipH) * 0.5;
   const jy = clamp(V.rise, 0, 0.6) * 0.5;
@@ -185,6 +247,7 @@ function updateAvatar() {
   hdL.material = hdR.material = glove ? gloveM : skin;
   hdL.scale.setScalar(glove ? 0.1 * (1 + Math.max(0, 1 - (tn - hand.L.last) / 0.2) * 0.9) : 0.06);
   hdR.scale.setScalar(glove ? 0.1 * (1 + Math.max(0, 1 - (tn - hand.R.last) / 0.2) * 0.9) : 0.06);
+  if (rig) { av.visible = false; rig.model.visible = true; updateRig(glove, tn, jy); }
 }
 /* ---- 파티클 ---- */
 const parts = [], pG = new THREE.SphereGeometry(0.07, 8, 6);
@@ -456,8 +519,8 @@ GAMES.rope = { id: "rope", name: "점프 로프", tag: "유산소 · 종아리",
   update(gt) { const i = S.ev.findIndex(e => e.t > gt), nx = S.ev[i], pt = i > 0 ? S.ev[i - 1].t : (nx ? nx.t - 1.8 : gt - 1);
     const ph = nx ? clamp((gt - pt) / (nx.t - pt), 0, 1) * Math.PI * 2 : gt * 4;
     S.bar.position.set(V.x, 1.08 - 1.05 * Math.cos(ph) + 0.03, 1.05 * Math.sin(ph)); S.path.position.x = V.x;
-    for (const ev of S.ev) { if (ev.done) continue; if (Math.abs(gt - ev.t) < 0.22 && V.air) ev.air = true;
-      if (gt > ev.t + 0.22) { ev.done = true; ev.air ? good(100, "넘었다!", "#fde047", { x: V.x, y: 0.3, z: 0 }) : bad("걸렸다", true); } } },
+    for (const ev of S.ev) { if (ev.done) continue; if (Math.abs(gt - ev.t) < 0.3 && V.air) ev.air = true;                       // 폰이 느려도 놓치지 않게 넉넉히
+      if (gt > ev.t + 0.3) { ev.done = true; ev.air ? good(100, "넘었다!", "#fde047", { x: V.x, y: 0.3, z: 0 }) : bad("걸렸다", true); } } },
   hud(u, gt) { const nx = S.ev.find(e => !e.done); if (nx && nx.t - gt < 0.5 && nx.t - gt > 0) text("점프!", W / 2, H * 0.28, u * 0.1, "#fde047"); },
   cam() { cam.position.set(V.x * 0.3, 1.9, 5.2); cam.lookAt(V.x * 0.3, 1.0, 0); },
   demo(gt) { return { jump: S.ev.some(e => !e.done && Math.abs(e.t - gt) < 0.17) }; } };
@@ -681,7 +744,7 @@ function synth(dt) {
     w.push({ x, y, z }); l.push({ x: 0.5 + (x + dem.sway) * 0.25, y: 0.5 + iy * 0.42, visibility: DEMO_UPPER && i >= 23 ? 0.1 : 0.95 }); }
   return { l, w };
 }
-if (DEMO) window.__dbg = () => ({ report, mode, phase, id: G && G.id, gt: +gt.toFixed(1), score: S && S.score, ok: S && S.ok, total: S && S.total, results });
+if (DEMO) window.__dbg = () => ({ rig: !!rig, report, mode, phase, id: G && G.id, gt: +gt.toFixed(1), score: S && S.score, ok: S && S.ok, total: S && S.total, results });
 
 /* ============================================================ 메인 루프 */
 function ema(prev, raw, keys) { if (!raw) return null; if (!prev || prev.length !== raw.length) return raw.map(q => Object.assign({}, q));
@@ -703,11 +766,15 @@ function loop(ts) {
   trackTex.offset.y += run * dt / 4; for (const g of trees) { g.position.z += run * dt; if (g.position.z > 8) g.position.z -= 92; }
   updateAvatar(); updateParts(dt);
   if (mode === "game" && G) G.cam(); else { cam.position.set(0, 2.4, 5.6); cam.lookAt(0, 1.2, -6); }
+  if (VIEW === "front") { cam.position.set(V.x + 1.3, 1.5, -3.3); cam.lookAt(V.x, 1.0, 0); } else if (VIEW === "side") { cam.position.set(V.x + 3.4, 1.4, 0.2); cam.lookAt(V.x, 1.0, 0); }
+  for (const c of clouds) { c.position.x += dt * 0.6; if (c.position.x > 130) c.position.x = -130; }
   if (shake > 0) { shake -= dt; cam.position.x += (Math.random() - 0.5) * shake * 0.5; cam.position.y += (Math.random() - 0.5) * shake * 0.5; }
   renderer.render(scene, cam); hud();
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
+new GLTFLoader().load(MODEL_URL, g => { try { setupRig(g); } catch (e) { console.warn("모델 설정 실패, 도형 캐릭터 사용", e); if (rig) scene.remove(rig.model); rig = null; } }, undefined, e => console.warn("모델을 불러오지 못해 도형 캐릭터 사용", e));
+if ("serviceWorker" in navigator && !DEMO) navigator.serviceWorker.register("sw.js").catch(() => {});
 </script>
 </body>
 </html>
