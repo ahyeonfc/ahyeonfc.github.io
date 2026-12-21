@@ -44,7 +44,7 @@
 <canvas id="c"></canvas>
 
 <div id="home" class="ov"><div class="wrap">
-  <div class="brand">BEAT<span>FIT</span><small>v1.8 웹 시험판</small></div>
+  <div class="brand">BEAT<span>FIT</span><small>v1.9 웹 시험판</small></div>
   <p class="sub">폰을 세워 두고 몸으로 하는 운동 게임. <b>어깨만 보여도</b> 할 수 있어요. 폰을 <b>세로로 세우면</b> 더 넓게 잡혀요. 시작한 뒤 자리에서 2초간 가만히 서 있으면 돼요.</p>
   <button id="bCourse" class="primary"><span>오늘의 코스 시작</span><small id="courseInfo">5게임 · 약 6분</small></button>
   <div class="row" style="align-items:center;gap:10px">
@@ -52,6 +52,11 @@
     <label id="kidWrap" class="hidden"><input type="checkbox" id="kid"> 2번 선수 어린이 보너스 +30%</label>
   </div>
   <div id="chars" class="row" style="align-items:center;gap:8px"></div>
+  <div class="row" style="align-items:center;gap:8px">
+    <button id="bVoice" style="background:#26304f;border-radius:10px;padding:8px 12px;font-weight:700;font-size:14px"></button>
+    <button id="bBig" style="background:#26304f;border-radius:10px;padding:8px 12px;font-weight:700;font-size:14px"></button>
+  </div>
+  <p class="sub">멀리 서면 화면이 잘 안 보여요. <b>음성 안내</b>가 다음 동작을 말로 알려 주고, <b>큰 화면</b>은 동작 그림을 크게 보여 줘요. 전신이 안 나와도 되니 <b>1.5m쯤</b>에서 상체만 보이게 서도 돼요.</p>
   <p id="duelHint" class="sub hidden" style="color:#fde047">대결할 게임을 아래에서 고르세요. 1번 선수가 먼저 하고, 이어서 2번 선수가 같은 게임을 해요.</p>
   <div id="cards" class="grid"></div>
   <div class="row">
@@ -101,7 +106,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
-const VER = "v1.8";
+const VER = "v1.9";
 const DEMO = new URLSearchParams(location.search).has("demo");
 const VIEW = DEMO ? new URLSearchParams(location.search).get("view") : null;   // 시험용: 캐릭터를 앞/옆에서 보기
 const DEMO_UPPER = new URLSearchParams(location.search).get("demo") === "upper";   // 시험용: 골반 아래가 안 보이는 상황
@@ -297,6 +302,14 @@ function scheduleBeats(now) {
     kick(t); noise(t + BEAT / 2, 0.14, 0.04, 7000); tone(t, BASS[b % 8], 0.25, 0.33);
     if (b >= 8) { const layers = Math.min(3, 1 + Math.floor((S ? S.combo : 0) / 6)); tone(t + BEAT / 2, LEAD[b % 8], 0.12, 0.07, "square");
       if (layers > 1) tone(t, LEAD[(b + 2) % 8] * 2, 0.1, 0.04, "sine"); if (layers > 2 && b % 2) noise(t, 0.2, 0.09, 2500); } } }
+let voiceOn = true, bigMode = "auto", lastCue = "", lastCueT = 0;
+try { voiceOn = localStorage.getItem("beatfit.voice") !== "off"; bigMode = localStorage.getItem("beatfit.big") || "auto"; } catch (e) {}
+function speak(t) { if (!voiceOn || !t || !("speechSynthesis" in window)) return;                       // 화면을 안 봐도 되게 말로 알려 준다
+  try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(t); u.lang = "ko-KR"; u.rate = 1.25; speechSynthesis.speak(u); } catch (e) {} }
+function cue(side) { const t = ac.currentTime, o = ac.createOscillator(), g = ac.createGain();                 // 왼쪽은 낮은 소리, 오른쪽은 높은 소리 (스테레오로 좌우 구분)
+  o.type = "square"; o.frequency.value = side < 0 ? 330 : side > 0 ? 660 : 165; g.gain.setValueAtTime(0.24, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.15); o.connect(g);
+  if (ac.createStereoPanner) { const p = ac.createStereoPanner(); p.pan.value = side * 0.85; g.connect(p); p.connect(master); } else g.connect(master); o.start(t); o.stop(t + 0.17); }
+const isBig = () => bigMode === "on" || (bigMode === "auto" && baseTorso > 0 && baseTorso / vh < 0.24);  // 멀리 서 있으면 화면 요소를 크게
 function sfx(kind, combo = 0) { const t = ac.currentTime, k = Math.pow(2, Math.min(combo, 12) / 12);
   if (kind === "ok") { tone(t, 784 * k, 0.1, 0.2, "sine"); tone(t + 0.06, 1175 * k, 0.14, 0.2, "sine"); }
   else if (kind === "coin") { tone(t, 1318, 0.08, 0.2, "square"); tone(t + 0.07, 1760, 0.16, 0.2, "square"); }
@@ -406,10 +419,10 @@ GAMES.dodge = { id: "dodge", name: "닷지 런", tag: "유산소 · 민첩성", 
         else good(100, coin ? "회피 + 동전!" : "회피!", coin ? "#facc15" : "#5eead4", coin ? { x: V.x, y: 1.2, z: 0 } : null); }
       if (ev.g.position.z > 9) { root.remove(ev.g); ev.gone = true; } } },
   hud(u, gt) { const nx = S.ev.find(e => !e.done && e.g); if (nx && nx.kind === "bar" && nx.t - gt < 1.3) text(V.duck ? "좋아요, 그대로!" : "숙여!  ⬇", W / 2, H * 0.3, u * 0.11, V.duck ? "#5eead4" : "#e9d5ff"); },
-  guide() { const nx = S.ev.find(e => !e.done && e.g); if (!nx) return { label: "달리기", pose: "stand" };
-    if (nx.kind === "bar") return { label: "숙이기", pose: "duck", alt: "stand", ok: V.duck };
-    const free = [0, 1, 2].filter(l => !nx.lanes.includes(l)), t = LANES[nx.coin != null ? nx.coin : free[0]];
-    return { label: "옆으로 피하기", pose: t < V.x - 0.2 ? "stepL" : t > V.x + 0.2 ? "stepR" : "stand", ok: !nx.lanes.some(l => Math.abs(V.x - LANES[l]) < HITW) }; },
+  guide() { const nx = S.ev.find(e => !e.done && e.g); if (!nx) return { label: "달리기", pose: "stand", voice: "" };
+    if (nx.kind === "bar") return { label: "숙이기", pose: "duck", alt: "stand", ok: V.duck, voice: "숙여", id: nx.t };
+    const free = [0, 1, 2].filter(l => !nx.lanes.includes(l)), li = nx.coin != null ? nx.coin : free[0], t = LANES[li];
+    return { label: "옆으로 피하기", pose: t < V.x - 0.2 ? "stepL" : t > V.x + 0.2 ? "stepR" : "stand", ok: !nx.lanes.some(l => Math.abs(V.x - LANES[l]) < HITW), voice: ["왼쪽", "가운데", "오른쪽"][li], id: nx.t }; },
   cam() { const cx = V.x * 0.15; cam.position.set(cx, 2.75, 5.4); cam.lookAt(cx, 1.15, -8); },
   demo(gt) { const nx = S.ev.find(e => !e.done && e.g); if (!nx) return {}; if (nx.kind === "bar") return { down: nx.t - gt < 0.6 ? 1 : 0 };
     const free = [0, 1, 2].filter(l => !nx.lanes.includes(l)); return { px: LANES[nx.coin != null ? nx.coin : free[0]] }; } };
@@ -422,6 +435,7 @@ GAMES.punch = { id: "punch", name: "펀치 러시", tag: "상체 · 코어", col
       if (!ev.g && gt >= ev.t - 2) { const m = new THREE.Mesh(new THREE.SphereGeometry(0.22, 20, 16), this.mat[ev.kind]);
         m.position.set(ev.kind === "L" ? -0.42 : ev.kind === "R" ? 0.42 : 0, ev.kind === "G" ? 1.5 : 1.38, 0); if (ev.kind === "G") m.scale.setScalar(1.8); ev.g = new THREE.Group(); ev.f = face(ev.kind === "G" ? 0.4 : 0.22, ev.kind === "G"); ev.f.position.copy(m.position); ev.g.add(m, ev.f); ev.m = m; add(ev.g); }
       if (!ev.g) continue; ev.g.position.x = V.x;
+      if (!ev.cue && gt >= ev.t - 0.5) { ev.cue = true; if (voiceOn) cue(ev.kind === "L" ? -1 : ev.kind === "R" ? 1 : 0); }
       if (ev.hit) { ev.f.visible = false; const a = (gt - ev.hitT) / 0.18; ev.m.scale.setScalar((ev.kind === "G" ? 1.8 : 1) * (1 + a * 2)); if (a >= 1) { root.remove(ev.g); ev.gone = true; } continue; }
       ev.g.position.z = -0.75 - (ev.t - gt) * 9;
       if (!ev.done && ev.kind === "G" && Math.abs(gt - ev.t) < 0.3 && V.guard) { ev.done = ev.hit = true; ev.hitT = gt; good(100, "막았다!", "#5eead4", { x: V.x, y: 1.5, z: -0.7 }); continue; }
@@ -431,8 +445,8 @@ GAMES.punch = { id: "punch", name: "펀치 러시", tag: "상체 · 코어", col
     ev.done = ev.hit = true; ev.hitT = gt; const perfect = Math.abs(gt - ev.t) < 0.15;
     good(perfect ? 150 : 100, perfect ? "퍽! 완벽" : "퍽!", perfect ? "#5eead4" : "#fde047", { x: V.x + (side === "L" ? -0.42 : 0.42), y: 1.38, z: -0.75 }); },
   hud(u, gt) { const nx = S.ev.find(e => !e.done && e.g); if (nx && nx.kind === "G" && nx.t - gt < 1.2 && !V.guard) text("막아!", W / 2, H * 0.3, u * 0.1, "#fecaca"); },
-  guide() { const nx = S.ev.find(e => !e.done && e.g); if (!nx) return { label: "준비", pose: "guard" };
-    return nx.kind === "G" ? { label: "가드", pose: "guard", ok: V.guard } : { label: nx.kind === "L" ? "왼손 펀치" : "오른손 펀치", pose: nx.kind === "L" ? "punchL" : "punchR", alt: "guard", color: nx.kind === "L" ? "#38bdf8" : "#fb923c" }; },
+  guide() { const nx = S.ev.find(e => !e.done && e.g); if (!nx) return { label: "준비", pose: "guard", voice: "" };
+    return nx.kind === "G" ? { label: "가드", pose: "guard", ok: V.guard, voice: "" } : { label: nx.kind === "L" ? "왼손 펀치" : "오른손 펀치", pose: nx.kind === "L" ? "punchL" : "punchR", alt: "guard", color: nx.kind === "L" ? "#38bdf8" : "#fb923c", voice: "" }; },
   cam() { cam.position.set(V.x, 3.4, 2.6); cam.lookAt(V.x, 1.1, -2.4); },
   demo(gt) { const nx = S.ev.find(e => !e.done && e.g); if (!nx) return { L: "ready", R: "ready" }; const d = nx.t - gt;
     if (nx.kind === "G") return d < 0.5 ? { L: "guard", R: "guard" } : { L: "ready", R: "ready" };
@@ -462,13 +476,14 @@ GAMES.squat = { id: "squat", name: "스쿼트 타워", tag: "하체", color: "#2
     text(S.blocks.length + "층", W - 18, u * 0.19, u * 0.07, "#fde047", "right");
     if (S.hold) text("버티기!", W / 2, H * 0.3, u * 0.1, "#f9a8d4"); else text(((gt / BEAT) % 5) < 3 ? "천천히 내려가기 ↓" : "올라오기 ↑", W / 2, H * 0.27, u * 0.05, "rgba(255,255,255,.85)"); },
   guide() { const n = S.reps[0] + S.reps[1] + S.reps[2];
-    return S.hold ? { label: "앉은 채로 버티기", pose: "squat", progress: Math.min(S.hold.acc / 3, 1), ok: V.depth >= 0.3, color: "#f472b6" } : { label: "스쿼트", pose: "squat", alt: "stand", sub: n + "회", ok: V.depth > 0.22 }; },
+    return S.hold ? { label: "앉은 채로 버티기", pose: "squat", progress: Math.min(S.hold.acc / 3, 1), ok: V.depth >= 0.3, color: "#f472b6", voice: "버텨" } : { label: "스쿼트", pose: "squat", alt: "stand", sub: n + "회", ok: V.depth > 0.22, voice: n && n % 5 === 0 ? n + "개" : "스쿼트" }; },
   cam() { const th = S.blocks.length * 0.27; cam.position.set(0.75, 1.8 + th * 0.6, 5.2 + th * 0.55); cam.lookAt(0.75, 1 + th * 0.5, 0); },
   stars() { const n = S.blocks.length; return n >= 12 ? 3 : n >= 8 ? 2 : n >= 4 ? 1 : 0; },
   stat() { return `${S.blocks.length}층 · 얕게 ${S.reps[0]} 보통 ${S.reps[1]} 깊게 ${S.reps[2]}`; },
   demo(gt) { if (S.hold) return { down: 1.5 }; const p = gt % 3; return { down: p > 1.2 && p < 2.4 ? [1, 1.35, 1.75][Math.floor(gt / 3) % 3] : 0 }; } };
 /* ---------------------------------------------- 4. 리듬 포즈 */
 const POSE_NAME = { up: "만세", left: "왼팔 들기", right: "오른팔 들기", tpose: "팔 벌리기", squat: "스쿼트" };
+const POSE_VOICE = { up: "만세", left: "왼팔", right: "오른팔", tpose: "벌려", squat: "앉아" };
 const POSE_COL = { up: "#f472b6", left: "#fbbf24", right: "#34d399", tpose: "#c084fc", squat: "#60a5fa" };
 GAMES.rhythm = { id: "rhythm", name: "리듬 포즈", tag: "전신 · 준비운동", color: "#c084fc", env: "night", dur: 60, run: 3,
   how: ["원이 줄어들 때 화면의 자세를 만들어요", "미리 자세를 잡고 있어도 인정돼요"],
@@ -482,8 +497,8 @@ GAMES.rhythm = { id: "rhythm", name: "리듬 포즈", tag: "전신 · 준비운�
     else if (d >= -0.2 && d <= 0.2) { if (sat) { tg.done = true; good(150, "완벽!", "#5eead4", pos); } }
     else if (d > 0.2 && d <= 0.45) { if (sat) { tg.done = true; good(100, "좋아요", "#fde047", pos); } }
     else if (d > 0.45) { tg.done = true; tg.early ? good(100, "좋아요", "#fde047", pos) : bad("아깝다", false); } },
-  guide(gt) { const i = S.ev.findIndex(e => !e.done); if (i < 0) return { label: "잘했어요", pose: "stand" }; const tg = S.ev[i], gap = i ? tg.t - S.ev[i - 1].t : 2.4;
-    return { label: POSE_NAME[tg.pose], pose: tg.pose, ring: clamp((tg.t - gt + 0.1) / gap, 0, 1), color: POSE_COL[tg.pose], ok: !!V.flags[tg.pose], next: S.ev[i + 1] && S.ev[i + 1].pose }; },
+  guide(gt) { const i = S.ev.findIndex(e => !e.done); if (i < 0) return { label: "잘했어요", pose: "stand", voice: "" }; const tg = S.ev[i], gap = i ? tg.t - S.ev[i - 1].t : 2.4;
+    return { label: POSE_NAME[tg.pose], pose: tg.pose, ring: clamp((tg.t - gt + 0.1) / gap, 0, 1), color: POSE_COL[tg.pose], ok: !!V.flags[tg.pose], next: S.ev[i + 1] && S.ev[i + 1].pose, voice: POSE_VOICE[tg.pose], id: tg.t }; },
   cam() { cam.position.set(0, 2.0, 4.8); cam.lookAt(0, 1.15, -3); },
   demo(gt) { const tg = S.ev.find(e => !e.done); return tg && tg.t - gt < 0.5 ? { pose: tg.pose } : {}; } };
 /* ---------------------------------------------- 5. 스카이 캐치 */
@@ -501,9 +516,9 @@ GAMES.catch = { id: "catch", name: "스카이 캐치", tag: "민첩성 · 어깨
       if (!ev.done && left <= 0) { if (ev.kind === "bomb") { ev.done = true; if (near) { bad("펑!", true); root.remove(ev.g); ev.gone = true; burst({ x: LANES[ev.lane], y: 1.8, z: 0 }, "#f87171", 20); } else good(50, "피했다", "#93c5fd"); }
         else if (left < -0.15) { ev.done = true; bad("놓침", false); } }
       if (left < -0.4 && !ev.gone) { root.remove(ev.g); ev.gone = true; } } },
-  guide() { const nx = S.ev.find(e => !e.done && e.g); if (!nx) return { label: "준비", pose: "stand" }; const d = LANES[nx.lane] - V.x, near = Math.abs(d) < 0.6;
-    if (nx.kind === "bomb") return { label: "폭탄 피하기", pose: near ? (d > 0 ? "stepL" : "stepR") : "stand", ok: !near, color: "#f87171" };
-    return { label: nx.kind === "gold" ? "양손으로 잡기" : "손 들어 잡기", pose: near ? (nx.kind === "gold" ? "up" : "left") : d < 0 ? "stepL" : "stepR", ok: near && (V.lUp || V.rUp), color: nx.kind === "gold" ? "#fde047" : null }; },
+  guide() { const nx = S.ev.find(e => !e.done && e.g); if (!nx) return { label: "준비", pose: "stand", voice: "" }; const d = LANES[nx.lane] - V.x, near = Math.abs(d) < 0.6;
+    if (nx.kind === "bomb") return { label: "폭탄 피하기", pose: near ? (d > 0 ? "stepL" : "stepR") : "stand", ok: !near, color: "#f87171", voice: "폭탄", id: nx.t };
+    return { label: nx.kind === "gold" ? "양손으로 잡기" : "손 들어 잡기", pose: near ? (nx.kind === "gold" ? "up" : "left") : d < 0 ? "stepL" : "stepR", ok: near && (V.lUp || V.rUp), color: nx.kind === "gold" ? "#fde047" : null, voice: ["왼쪽", "가운데", "오른쪽"][nx.lane] + (nx.kind === "gold" ? " 황금" : ""), id: nx.t }; },
   cam() { const cx = V.x * 0.25; cam.position.set(cx, 2.5, 6.4); cam.lookAt(cx, 2.3, -2); },
   demo(gt) { const nx = S.ev.find(e => !e.done && e.g); if (!nx) return {}; if (nx.kind === "bomb") return { px: LANES[(nx.lane + 1) % 3] };
     return { px: LANES[nx.lane], pose: nx.t - gt < 0.6 ? "up" : null }; } };
@@ -517,7 +532,7 @@ GAMES.stretch = { id: "stretch", name: "스트레치 플로우", tag: "유연성
     if (V.flags[pose] && S.hold[i] < 6) { S.hold[i] += dt; if (S.hold[i] >= 6) { S.ok++; S.score += 100; say("좋아요, 그대로", "#c4b5fd"); sfx("ok");
         S.orbs[i].material.color.set(0xfde047); S.orbs[i].material.emissive.set(0x8a6d00); burst(S.orbs[i].position, "#fde047", 10); } }
     S.orbs[i].scale.setScalar(0.16 + 0.12 * Math.min(S.hold[i] / 6, 1)); },
-  guide(gt) { const i = Math.min(5, Math.floor(gt / 10)), [pose, label] = this.seq[i]; return { label, pose, progress: Math.min(S.hold[i] / 6, 1), ok: !!V.flags[pose], sub: `${i + 1} / 6`, color: "#c4b5fd" }; },
+  guide(gt) { const i = Math.min(5, Math.floor(gt / 10)), [pose, label] = this.seq[i]; return { label, pose, progress: Math.min(S.hold[i] / 6, 1), ok: !!V.flags[pose], sub: `${i + 1} / 6`, color: "#c4b5fd", id: i }; },
   cam() { cam.position.set(0, 1.8, 4.6); cam.lookAt(0, 1.3, 0); },
   stars() { return S.ok >= 6 ? 3 : S.ok >= 4 ? 2 : S.ok >= 2 ? 1 : 0; },
   stat() { return `완료한 자세 ${S.ok} / 6`; },
@@ -532,7 +547,7 @@ GAMES.sprint = { id: "sprint", name: "하이니 스프린트", tag: "유산소 �
   update(gt) { S.stamp = S.stamp.filter(t => gt - t < 1); S.speed += (S.stamp.length - S.speed) * 0.2;
     for (const r of S.riv) { r.g.position.z = clamp(-(r.pace * gt - S.steps) * 0.35, -45, 2.5); r.g.position.y = Math.abs(Math.sin(gt * r.pace * Math.PI)) * 0.12; } },
   hud(u) { text(S.steps + "걸음", W / 2, H * 0.27, u * 0.08, "#fff"); text(this.rank() + "등", W - 18, u * 0.2, u * 0.09, "#fde047", "right"); },
-  guide() { return { label: "무릎 높이 들기", pose: "kneeL", alt: "kneeR", sub: "초당 " + S.speed.toFixed(1) + "걸음", ok: S.speed > 1.5 }; },
+  guide() { return { label: "무릎 높이 들기", pose: "kneeL", alt: "kneeR", sub: "초당 " + S.speed.toFixed(1) + "걸음", ok: S.speed > 1.5, voice: "달려" }; },
   cam() { cam.position.set(0, 2.6, 5.6); cam.lookAt(0, 1.2, -8); },
   stars() { return S.steps < 20 ? 0 : 4 - this.rank(); }, stat() { return `${S.steps}걸음 · ${this.rank()}등`; },
   demo(gt) { const p = gt * 3; return { knee: p % 1 < 0.6 ? (Math.floor(p) % 2 ? "L" : "R") : null }; } };
@@ -545,10 +560,11 @@ GAMES.rope = { id: "rope", name: "점프 로프", tag: "유산소 · 종아리",
   update(gt) { const i = S.ev.findIndex(e => e.t > gt), nx = S.ev[i], pt = i > 0 ? S.ev[i - 1].t : (nx ? nx.t - 1.8 : gt - 1);
     const ph = nx ? clamp((gt - pt) / (nx.t - pt), 0, 1) * Math.PI * 2 : gt * 4;
     S.bar.position.set(V.x, 1.08 - 1.05 * Math.cos(ph) + 0.03, 1.05 * Math.sin(ph)); S.path.position.x = V.x;
-    for (const ev of S.ev) { if (ev.done) continue; if (Math.abs(gt - ev.t) < 0.3 && V.air) ev.air = true;                       // 폰이 느려도 놓치지 않게 넉넉히
+    for (const ev of S.ev) { if (ev.done) continue; if (!ev.cue && gt >= ev.t - 0.4) { ev.cue = true; if (voiceOn) tone(ac.currentTime, 988, 0.09, 0.2, "square"); }
+      if (Math.abs(gt - ev.t) < 0.3 && V.air) ev.air = true;                       // 폰이 느려도 놓치지 않게 넉넉히
       if (gt > ev.t + 0.3) { ev.done = true; ev.air ? good(100, "넘었다!", "#fde047", { x: V.x, y: 0.3, z: 0 }) : bad("걸렸다", true); } } },
   hud(u, gt) { const nx = S.ev.find(e => !e.done); if (nx && nx.t - gt < 0.5 && nx.t - gt > 0) text("점프!", W / 2, H * 0.28, u * 0.1, "#fde047"); },
-  guide() { return { label: "점프", pose: "jump", alt: "stand", ok: V.air }; },
+  guide() { return { label: "점프", pose: "jump", alt: "stand", ok: V.air, voice: "" }; },
   cam() { cam.position.set(V.x * 0.3, 1.9, 5.2); cam.lookAt(V.x * 0.3, 1.0, 0); },
   demo(gt) { return { jump: S.ev.some(e => !e.done && Math.abs(e.t - gt) < 0.17) }; } };
 /* ---------------------------------------------- 9. 골키퍼 */
@@ -565,8 +581,9 @@ GAMES.keeper = { id: "keeper", name: "골키퍼", tag: "민첩성 · 전신", co
       ev.ring.scale.setScalar(1.6 - 0.6 * k);
       if (ev.t - gt < 0.3 && Math.abs(V.x - tx) < 0.7 && (ev.h === "high" ? V.lUp || V.rUp : ev.h === "low" ? V.duck || V.depth > 0.25 : true)) ev.save = true;
       if (gt >= ev.t) { ev.done = ev.gone = true; root.remove(ev.g, ev.ring); ev.save ? good(150, "선방!", "#5eead4", { x: tx, y: ty, z: 0 }) : bad("골…", true); } } },
-  guide() { const nx = S.ev.find(e => !e.done && e.g); if (!nx) return { label: "준비", pose: "stand" }; const d = LANES[nx.lane] - V.x, near = Math.abs(d) < 0.7;
-    return { label: nx.h === "high" ? "손 들어 막기" : nx.h === "low" ? "앉아서 막기" : "몸으로 막기", pose: !near ? (d < 0 ? "stepL" : "stepR") : nx.h === "high" ? "up" : nx.h === "low" ? "duck" : "stand", ok: near, color: nx.h === "high" ? "#fde047" : nx.h === "low" ? "#60a5fa" : null }; },
+  guide() { const nx = S.ev.find(e => !e.done && e.g); if (!nx) return { label: "준비", pose: "stand", voice: "" }; const d = LANES[nx.lane] - V.x, near = Math.abs(d) < 0.7;
+    return { label: nx.h === "high" ? "손 들어 막기" : nx.h === "low" ? "앉아서 막기" : "몸으로 막기", pose: !near ? (d < 0 ? "stepL" : "stepR") : nx.h === "high" ? "up" : nx.h === "low" ? "duck" : "stand", ok: near,
+      color: nx.h === "high" ? "#fde047" : nx.h === "low" ? "#60a5fa" : null, voice: ["왼쪽", "가운데", "오른쪽"][nx.lane] + (nx.h === "high" ? " 위" : nx.h === "low" ? " 아래" : ""), id: nx.t }; },
   cam() { const cx = V.x * 0.2; cam.position.set(cx, 2.3, 5.8); cam.lookAt(cx, 1.3, -6); },
   demo(gt) { const nx = S.ev.find(e => !e.done && e.g); if (!nx) return {}; const d = nx.t - gt; return { px: LANES[nx.lane], pose: nx.h === "high" && d < 0.7 ? "up" : null, down: nx.h === "low" && d < 0.6 ? 1 : 0 }; } };
 /* ---------------------------------------------- 10. 월 핏 */
@@ -584,7 +601,7 @@ GAMES.wall = { id: "wall", name: "월 핏", tag: "전신 · 유연성", color: "
       if (gt > ev.t - 0.35 && gt < ev.t + 0.15 && V.flags[ev.pose]) ev.fit = true;
       if (!ev.done && gt >= ev.t + 0.15) { ev.done = true; ev.fit ? good(150, "통과!", "#fde047", { x: V.x, y: 1.4, z: 0 }) : bad("쿵!", true); }
       if (ev.g.position.z > 3.5) { root.remove(ev.g); ev.g.material.map.dispose(); ev.gone = true; } } },
-  guide() { const nx = S.ev.find(e => !e.done && e.g); return nx ? { label: POSE_NAME[nx.pose], pose: nx.pose, ok: !!V.flags[nx.pose] } : { label: "준비", pose: "stand" }; },
+  guide() { const nx = S.ev.find(e => !e.done && e.g); return nx ? { label: POSE_NAME[nx.pose], pose: nx.pose, ok: !!V.flags[nx.pose], voice: POSE_VOICE[nx.pose], id: nx.t } : { label: "준비", pose: "stand", voice: "" }; },
   cam() { cam.position.set(V.x * 0.5, 2.2, 5.4); cam.lookAt(V.x * 0.5, 1.2, -4); },
   demo(gt) { const nx = S.ev.find(e => !e.done); return nx && nx.t - gt < 0.9 ? { pose: nx.pose } : {}; } };
 const ORDER = ["dodge", "punch", "squat", "rhythm", "catch", "stretch", "sprint", "rope", "keeper", "wall"];
@@ -596,7 +613,7 @@ function nextGame() {
   if (qi >= queue.length) return showResult();
   G = GAMES[queue[qi]]; S = { score: 0, combo: 0, maxCombo: 0, ok: 0, total: 0 };
   root = new THREE.Group(); scene.add(root); setEnv(ENV[G.env]);
-  M0 = ac.currentTime + 0.1; nextBeat = 0; G0 = M0 + 8 * BEAT; gt = 0; phase = "intro"; G.setup();
+  M0 = ac.currentTime + 0.1; nextBeat = 0; G0 = M0 + 8 * BEAT; gt = 0; phase = "intro"; G.setup(); lastCue = ""; speak(G.name);
 }
 function endGame() {
   const r = S.total ? S.ok / S.total : 0; lastStars = G.stars ? G.stars() : r >= 0.9 ? 3 : r >= 0.7 ? 2 : r >= 0.45 ? 1 : 0;
@@ -606,7 +623,8 @@ function endGame() {
 function tick(dt) {
   const now = ac.currentTime; scheduleBeats(now);
   if (phase === "intro") { if (now >= G0) phase = "play"; }
-  else if (phase === "play") { gt = now - G0; kcal += (MET[G.id] || 5) * 3.5 * 65 / 200 / 60 * dt; if (!core) S.lost = (S.lost || 0) + dt; G.update(gt, dt); if (gt >= G.dur) endGame(); }
+  else if (phase === "play") { gt = now - G0;
+    { const g = G.guide ? G.guide(gt) : null; if (g) { const key = (g.voice != null ? g.voice : g.label) + "#" + (g.id != null ? g.id : ""); if (key !== lastCue && now - lastCueT > 0.75) { lastCue = key; lastCueT = now; speak(g.voice != null ? g.voice : g.label); } } } kcal += (MET[G.id] || 5) * 3.5 * 65 / 200 / 60 * dt; if (!core) S.lost = (S.lost || 0) + dt; G.update(gt, dt); if (gt >= G.dur) endGame(); }
   else if (now - P0 > 4) { scene.remove(root); root = null; qi++;
     if (duel && qi < queue.length) { G = null; baseHip = null; V.x = 0; V.duck = false; V.depth = 0; resetCalib(); setEnv(ENV.day); mode = "calib"; } else nextGame(); }
 }
@@ -649,7 +667,7 @@ async function begin(ids, asDuel = false) {
     msg.textContent = "준비 중…";
     if (!ac) { ac = new (window.AudioContext || window.webkitAudioContext)(); master = ac.createGain(); master.gain.value = 0.7; master.connect(ac.destination);
       noiseBuf = ac.createBuffer(1, Math.floor(ac.sampleRate * 0.2), ac.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
-    await ac.resume();
+    await ac.resume(); try { if (voiceOn && "speechSynthesis" in window) speechSynthesis.speak(new SpeechSynthesisUtterance("")); } catch (e) {}   // 음성 안내 준비
     if (!DEMO) { document.documentElement.requestFullscreen?.().catch(() => {}); try { await navigator.wakeLock?.request("screen"); } catch (e) {}
       if (!video.srcObject) { msg.textContent = "카메라 여는 중…"; await openCam(); }
       if (!landmarker) { msg.textContent = "AI 모델 불러오는 중… (처음 한 번만 몇 초 걸려요)";
@@ -690,6 +708,11 @@ async function camSetup(step) {
     $("camMsg").textContent = camInfo; $("bCamNext").disabled = cams.length < 2; $("bCamNext").style.opacity = cams.length < 2 ? 0.4 : 1;
   } catch (e) { $("camMsg").textContent = "카메라를 열 수 없어요: " + (e.message || e); }
 }
+const BIGS = { auto: "자동", on: "항상", off: "끔" };
+function drawOpts() { $("bVoice").textContent = "음성 안내: " + (voiceOn ? "켜짐" : "꺼짐"); $("bBig").textContent = "큰 화면: " + BIGS[bigMode]; }
+$("bVoice").onclick = () => { voiceOn = !voiceOn; try { localStorage.setItem("beatfit.voice", voiceOn ? "on" : "off"); } catch (e) {} drawOpts(); if (voiceOn) speak("음성 안내를 켰어요"); };
+$("bBig").onclick = () => { bigMode = bigMode === "auto" ? "on" : bigMode === "on" ? "off" : "auto"; try { localStorage.setItem("beatfit.big", bigMode); } catch (e) {} drawOpts(); };
+drawOpts();
 $("bDuel").onclick = () => { duelOn = !duelOn; $("bDuel").textContent = "둘이서 대결: " + (duelOn ? "켜짐" : "꺼짐"); $("bDuel").style.background = duelOn ? "#fde047" : "#26304f"; $("bDuel").style.color = duelOn ? "#1a1300" : "#e8ecf7";
   $("kidWrap").classList.toggle("hidden", !duelOn); $("duelHint").classList.toggle("hidden", !duelOn); };
 $("bCam").onclick = () => { $("home").classList.add("hidden"); $("camSetup").classList.remove("hidden"); camSetup(false); };
@@ -721,9 +744,9 @@ function icon(pose, x, y, s, color, g) { g = g || ctx;                       // 
   leg(-1, low ? "bent" : pose === "kneeL" ? "knee" : "str"); leg(1, low ? "bent" : pose === "kneeR" ? "knee" : "str");
   g.restore(); }
 function fit(t, maxW, size) { ctx.font = `800 ${size}px system-ui,sans-serif`; const w = ctx.measureText(t).width; return w > maxW ? size * maxW / w : size; }
-function guidePanel(u, now) {                                // 왼쪽 동작 안내 칸: 지금 할 동작을 그림으로
+function guidePanel(u, now, big) {                           // 왼쪽 동작 안내 칸: 지금 할 동작을 그림으로
   const g = G.guide ? G.guide(gt) : null; if (!g) return;
-  const land = W >= H, pw = land ? Math.min(W * 0.23, 290) : W * 0.4, ph = pw * 1.2, px = 14, py = land ? (H - ph) * 0.42 : u * 0.24, cx = px + pw / 2, cy = py + ph * 0.56, R = pw * 0.3, col = g.color || G.color;
+  const land = W >= H, pw = big ? Math.min(W * (land ? 0.4 : 0.62), H * 0.62) : land ? Math.min(W * 0.23, 290) : W * 0.4, ph = pw * 1.2, px = 14, py = land ? (H - ph) * (big ? 0.55 : 0.42) : u * 0.24, cx = px + pw / 2, cy = py + ph * 0.56, R = pw * 0.3, col = g.color || G.color;
   ctx.fillStyle = "rgba(11,16,32,.84)"; ctx.beginPath(); ctx.roundRect(px, py, pw, ph, 18); ctx.fill();
   ctx.fillStyle = col; ctx.beginPath(); ctx.roundRect(px, py, pw, 7, [18, 18, 0, 0]); ctx.fill();
   text(g.label, cx, py + ph * 0.13, fit(g.label, pw * 0.86, pw * 0.13), "#fff");
@@ -734,7 +757,8 @@ function guidePanel(u, now) {                                // 왼쪽 동작 �
   if (g.sub) text(g.sub, cx, py + ph * 0.93, pw * 0.09, "#cbd5e1");
   if (g.next) { const r2 = pw * 0.13, nx = px + pw + r2 * 1.25, ny = py + r2 * 1.1; ctx.fillStyle = "rgba(11,16,32,.84)"; ctx.beginPath(); ctx.arc(nx, ny, r2, 0, 7); ctx.fill(); icon(g.next, nx, ny + r2 * 0.04, r2 * 1.15, "#94a3b8"); }
 }
-function bottomBar(u) {                                      // 아래쪽: 소모 칼로리(추정)와 콤보 게이지
+function bottomBar(u, big) {                                 // 아래쪽: 소모 칼로리(추정)와 콤보 게이지
+  if (big) return;
   const r = u * 0.072, kx = 14 + r, ky = H - 30 - r;
   ctx.fillStyle = "rgba(11,16,32,.84)"; ctx.beginPath(); ctx.arc(kx, ky, r, 0, 7); ctx.fill(); ctx.strokeStyle = G.color; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(kx, ky, r, 0, 7); ctx.stroke();
   text(kcal.toFixed(1), kx, ky - r * 0.12, r * 0.52, "#fff"); text("kcal 추정", kx, ky + r * 0.42, r * 0.25, "#cbd5e1");
@@ -767,12 +791,13 @@ function hud() {
     text(b < 5 ? "준비" : b < 8 ? String(8 - Math.floor(b)) : "GO!", W / 2, H * 0.42 + u * 0.18, u * 0.09, "#fde047");
   } else if (phase === "play") {
     ctx.fillStyle = "rgba(0,0,0,.35)"; ctx.fillRect(0, 0, W, 8); ctx.fillStyle = G.color; ctx.fillRect(0, 0, W * clamp(gt / G.dur, 0, 1), 8);
-    text(G.name, 16, u * 0.065, u * 0.04, G.color, "left"); text(String(S.score), W / 2, u * 0.075, u * 0.08, "#fff");
-    if (S.combo > 1) text(S.combo + " COMBO", W / 2, u * 0.16, u * 0.045, "#fde047"); text(Math.max(0, Math.ceil(G.dur - gt)) + "초", W - 16, u * 0.065, u * 0.045, "#e2e8f0", "right");
-    guidePanel(u, now); G.hud?.(u, gt); bottomBar(u);
+    const big = isBig(), z = big ? 1.5 : 1;
+    if (!big) text(G.name, 16, u * 0.065, u * 0.04, G.color, "left"); text(String(S.score), W / 2, u * 0.075 * z, u * 0.08 * z, "#fff");
+    if (S.combo > 1) text(S.combo + " COMBO", W / 2, u * 0.16 * z, u * 0.045 * z, "#fde047"); text(Math.max(0, Math.ceil(G.dur - gt)) + "초", W - 16, u * 0.065 * z, u * 0.045 * z, "#e2e8f0", "right");
+    guidePanel(u, now, big); G.hud?.(u, gt); bottomBar(u, big);
     const ft = now - flash.t; if (ft < 0.6) { ctx.globalAlpha = 1 - ft / 0.6; text(flash.text, W / 2, H * 0.5 - ft * 40, u * 0.11 * (1 + Math.max(0, 0.16 - ft) * 3.5), flash.color); ctx.globalAlpha = 1; }   // 튀어나오며 등장
     const hu = now - hurtT; if (hu < 0.4) { ctx.fillStyle = "rgba(239,68,68," + 0.4 * (1 - hu / 0.4) + ")"; ctx.fillRect(0, 0, W, H); }
-    const pw = W * 0.14, ph = pw * vh / vw; pip(W - pw - 12, H - ph - 12, pw, ph);
+    if (!isBig()) { const pw = W * 0.14, ph = pw * vh / vw; pip(W - pw - 12, H - ph - 12, pw, ph); }
     if (!core) text("화면 밖으로 나갔어요", W / 2, H * 0.8, u * 0.05, "#f87171");
   } else {
     const r = results[results.length - 1]; panel(W / 2, H * 0.45, Math.min(W * 0.8, 660), u * 0.56, G.color);
