@@ -40,9 +40,14 @@
 <canvas id="c"></canvas>
 
 <div id="home" class="ov"><div class="wrap">
-  <div class="brand">BEAT<span>FIT</span><small>v1.4 웹 시험판</small></div>
+  <div class="brand">BEAT<span>FIT</span><small>v1.5 웹 시험판</small></div>
   <p class="sub">폰을 세워 두고 몸으로 하는 운동 게임. <b>어깨만 보여도</b> 할 수 있어요. 폰을 <b>세로로 세우면</b> 더 넓게 잡혀요. 시작한 뒤 자리에서 2초간 가만히 서 있으면 돼요.</p>
   <button id="bCourse" class="primary"><span>오늘의 코스 시작</span><small id="courseInfo">5게임 · 약 6분</small></button>
+  <div class="row" style="align-items:center;gap:10px">
+    <button id="bDuel" style="background:#26304f;border-radius:12px;padding:10px 14px;font-weight:800;font-size:15px;color:#e8ecf7">둘이서 대결: 꺼짐</button>
+    <label id="kidWrap" class="hidden"><input type="checkbox" id="kid"> 2번 선수 어린이 보너스 +30%</label>
+  </div>
+  <p id="duelHint" class="sub hidden" style="color:#fde047">대결할 게임을 아래에서 고르세요. 1번 선수가 먼저 하고, 이어서 2번 선수가 같은 게임을 해요.</p>
   <div id="cards" class="grid"></div>
   <div class="row">
     <label><input type="radio" name="cam" value="user" checked> 전면 카메라</label>
@@ -89,7 +94,7 @@
 <script type="module">
 import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js";
 
-const VER = "v1.4";
+const VER = "v1.5";
 const DEMO = new URLSearchParams(location.search).has("demo");
 const DEMO_UPPER = new URLSearchParams(location.search).get("demo") === "upper";   // 시험용: 골반 아래가 안 보이는 상황
 const VISION = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
@@ -109,6 +114,7 @@ const stepS = { L: false, R: false, swing: 0, last: 0 };   // 지금 몸 상태
 let mode = "home", queue = [], qi = 0, G = null, S = null, root = null, phase = "", gt = 0;
 let M0 = 0, G0 = 0, P0 = 0, nextBeat = 0, results = [], lastStars = 0;
 let flash = { text: "", color: "#fff", t: -9 }, hurtT = -9, shake = 0, hipH = 0.9;
+let duel = false, kidBonus = false;
 let lastVT = -1, lastFrame = 0, fps = 0, fpsN = 0, fpsT = 0, fpsSum = 0, fpsCnt = 0, report = "";
 
 /* ============================================================ 3D 무대 */
@@ -503,26 +509,32 @@ function nextGame() {
 }
 function endGame() {
   const r = S.total ? S.ok / S.total : 0; lastStars = G.stars ? G.stars() : r >= 0.9 ? 3 : r >= 0.7 ? 2 : r >= 0.45 ? 1 : 0;
-  results.push({ id: G.id, lost: Math.round((S.lost || 0) / G.dur * 100), score: S.score, stars: lastStars, stat: G.stat ? G.stat() : `성공 ${S.ok} / ${S.total} · 최대 콤보 ${S.maxCombo}` });
+  results.push({ p: duel ? qi + 1 : 0, id: G.id, lost: Math.round((S.lost || 0) / G.dur * 100), score: S.score, stars: lastStars, stat: G.stat ? G.stat() : `성공 ${S.ok} / ${S.total} · 최대 콤보 ${S.maxCombo}` });
   phase = "outro"; P0 = ac.currentTime; sfx("fan");
 }
 function tick(dt) {
   const now = ac.currentTime; scheduleBeats(now);
   if (phase === "intro") { if (now >= G0) phase = "play"; }
   else if (phase === "play") { gt = now - G0; if (!core) S.lost = (S.lost || 0) + dt; G.update(gt, dt); if (gt >= G.dur) endGame(); }
-  else if (now - P0 > 4) { scene.remove(root); root = null; qi++; nextGame(); }
+  else if (now - P0 > 4) { scene.remove(root); root = null; qi++;
+    if (duel && qi < queue.length) { G = null; baseHip = null; V.x = 0; V.duck = false; V.depth = 0; resetCalib(); setEnv(ENV.day); mode = "calib"; } else nextGame(); }
 }
 const store = { get() { try { return JSON.parse(localStorage.getItem("beatfit.v1")) || {}; } catch (e) { return {}; } }, set(v) { try { localStorage.setItem("beatfit.v1", JSON.stringify(v)); } catch (e) {} } };
 function showResult() {
   mode = "result"; G = null; const rec = store.get(); rec.best = rec.best || {}; rec.plays = (rec.plays || 0) + 1;
   const today = new Date().toLocaleDateString("sv"), y = new Date(Date.now() - 864e5).toLocaleDateString("sv");
-  if (queue.length > 1 && rec.last !== today) { rec.streak = rec.last === y ? (rec.streak || 0) + 1 : 1; rec.last = today; }
+  if (!duel && queue.length > 1 && rec.last !== today) { rec.streak = rec.last === y ? (rec.streak || 0) + 1 : 1; rec.last = today; }
   let total = 0, html = "";
   for (const r of results) { const g = GAMES[r.id], b = rec.best[r.id] || { score: 0, stars: 0 }, nb = r.score > b.score; total += r.score;
     rec.best[r.id] = { score: Math.max(b.score, r.score), stars: Math.max(b.stars, r.stars) };
     html += `<div class="rrow" style="--c:${g.color}"><span><b>${g.name}</b>${nb ? " · 최고 기록!" : ""}<i>${r.stat}</i></span><span><u>${"★".repeat(r.stars)}${"☆".repeat(3 - r.stars)}</u> ${r.score}</span></div>`; }
   store.set(rec);
-  $("rTitle").textContent = queue.length > 1 ? "오늘의 코스 완료!" : "결과"; $("rTotal").textContent = total + "점"; $("rBody").innerHTML = html;
+  $("rTitle").textContent = queue.length > 1 ? "오늘의 코스 완료!" : "결과"; $("rTotal").textContent = total + "점";
+  if (duel && results.length === 2) { const a = results[0].score, b = Math.round(results[1].score * (kidBonus ? 1.3 : 1)), g = GAMES[results[0].id];
+    $("rTitle").textContent = g.name + " 대결 결과"; $("rTotal").textContent = a === b ? "무승부!" : (a > b ? "1번" : "2번") + " 선수 승리!";
+    html = [[1, a, results[0], ""], [2, b, results[1], kidBonus ? " (보너스 포함)" : ""]].map(([n, sc, r, note]) =>
+      `<div class="rrow" style="--c:${(n === 1 ? a >= b : b >= a) ? "#fde047" : "#26304f"}"><span><b>${n}번 선수</b><i>${r.stat}</i></span><span><u>${"★".repeat(r.stars)}${"☆".repeat(3 - r.stars)}</u> ${sc}점${note}</span></div>`).join(""); }
+  $("rBody").innerHTML = html;
   $("rNote").textContent = rec.streak ? `연속 ${rec.streak}일째 · 지금까지 ${rec.plays}번 플레이` : `지금까지 ${rec.plays}번 플레이`;
   const md = upperMode ? "가까이(어깨만)" : baseThigh > 0 ? "전신(무릎까지)" : "상반신(골반까지)", ua = navigator.userAgent.match(/\(([^)]+)\)/);
   report = [`[비트핏 ${VER} 테스트 결과]`, `기기: ${ua ? ua[1].slice(0, 60) : "알 수 없음"}`, `카메라 ${vw}x${vh} · 평균 ${fpsCnt ? Math.round(fpsSum / fpsCnt) : 0}fps · ${delegateName} · 인식 범위: ${md}`,
@@ -538,8 +550,10 @@ function drawHome() { const rec = store.get(), best = rec.best || {};
     return `<button class="card" data-id="${id}" style="--c:${g.color}"><b>${g.name}</b><i>${g.tag}</i><u>${b ? "★".repeat(b.stars) + "☆".repeat(3 - b.stars) : "☆☆☆"}</u></button>`; }).join("");
   $("courseInfo").textContent = todayCourse().map(id => GAMES[id].name).join(" → ");
   $("rec").textContent = rec.plays ? `${rec.streak ? "연속 " + rec.streak + "일째 · " : ""}지금까지 ${rec.plays}번 플레이` : "";
-  for (const b of document.querySelectorAll(".card")) b.onclick = () => begin([b.dataset.id]); }
-async function begin(ids) {
+  for (const b of document.querySelectorAll(".card")) b.onclick = () => begin(duelOn ? [b.dataset.id, b.dataset.id] : [b.dataset.id], duelOn); }
+let duelOn = false;
+async function begin(ids, asDuel = false) {
+  duel = asDuel; kidBonus = asDuel && $("kid").checked;
   try {
     msg.textContent = "준비 중…";
     if (!ac) { ac = new (window.AudioContext || window.webkitAudioContext)(); master = ac.createGain(); master.gain.value = 0.7; master.connect(ac.destination);
@@ -585,6 +599,8 @@ async function camSetup(step) {
     $("camMsg").textContent = camInfo; $("bCamNext").disabled = cams.length < 2; $("bCamNext").style.opacity = cams.length < 2 ? 0.4 : 1;
   } catch (e) { $("camMsg").textContent = "카메라를 열 수 없어요: " + (e.message || e); }
 }
+$("bDuel").onclick = () => { duelOn = !duelOn; $("bDuel").textContent = "둘이서 대결: " + (duelOn ? "켜짐" : "꺼짐"); $("bDuel").style.background = duelOn ? "#fde047" : "#26304f"; $("bDuel").style.color = duelOn ? "#1a1300" : "#e8ecf7";
+  $("kidWrap").classList.toggle("hidden", !duelOn); $("duelHint").classList.toggle("hidden", !duelOn); };
 $("bCam").onclick = () => { $("home").classList.add("hidden"); $("camSetup").classList.remove("hidden"); camSetup(false); };
 $("bCamNext").onclick = () => camSetup(true);
 $("bCamOk").onclick = () => { const id = video.srcObject?.getVideoTracks()[0]?.getSettings().deviceId; if (id) { camId = id; try { localStorage.setItem("beatfit.cam", id); } catch (e) {} }
@@ -616,13 +632,14 @@ function hud() {
   ctx.clearRect(0, 0, W, H); if (mode === "home" || mode === "result") return;
   const u = Math.min(W, H), now = ac.currentTime;
   if (mode === "calib") {
+    if (duel) text(`${qi + 1}번 선수 차례`, W / 2, H * 0.4, u * 0.13, "#fde047");
     text(!core ? "카메라에 상체가 보이게 서 주세요" : tooClose ? "너무 가까워요, 뒤로 물러나세요" : calibT > 0.3 ? "좋아요! 그대로 가만히" : "자리를 잡고 2초간 가만히 서 주세요", W / 2, H * 0.12, u * 0.06, core && !tooClose ? "#5eead4" : "#fbbf24");
     if (core) text(kneesOk ? "전신 모드: 무릎까지 보여요" : hipsOk ? "상반신 모드: 스쿼트는 머리 높이로 판정해요" : "가까이 모드: 어깨만 보여도 할 수 있어요", W / 2, H * 0.27, u * 0.038, kneesOk ? "#a7f3d0" : "#fde68a");
     const bw = W * 0.5; ctx.fillStyle = "rgba(0,0,0,.35)"; ctx.fillRect((W - bw) / 2, H * 0.19, bw, 12); ctx.fillStyle = "#5eead4"; ctx.fillRect((W - bw) / 2, H * 0.19, bw * Math.min(calibT / 2, 1), 12);
     const ph = H * 0.42, pw = ph * vw / vh; pip(W - pw - 14, H - ph - 14, pw, ph);
   } else if (phase === "intro") {
     const b = (now - M0) / BEAT; panel(W / 2, H * 0.42, Math.min(W * 0.84, 720), u * 0.56, G.color);
-    if (queue.length > 1) text(`${qi + 1} / ${queue.length}`, W / 2, H * 0.42 - u * 0.2, u * 0.038, "#93a0bf");
+    if (queue.length > 1) text(duel ? `${qi + 1}번 선수` : `${qi + 1} / ${queue.length}`, W / 2, H * 0.42 - u * 0.2, u * 0.038, "#93a0bf");
     text(G.name, W / 2, H * 0.42 - u * 0.11, u * 0.1, G.color); text(G.how[0], W / 2, H * 0.42 + u * 0.0, u * 0.042, "#fff"); text(G.how[1], W / 2, H * 0.42 + u * 0.065, u * 0.042, "#fff");
     text(b < 5 ? "준비" : b < 8 ? String(8 - Math.floor(b)) : "GO!", W / 2, H * 0.42 + u * 0.18, u * 0.09, "#fde047");
   } else if (phase === "play") {
