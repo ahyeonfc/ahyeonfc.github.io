@@ -44,13 +44,14 @@
 <canvas id="c"></canvas>
 
 <div id="home" class="ov"><div class="wrap">
-  <div class="brand">BEAT<span>FIT</span><small>v1.6 웹 시험판</small></div>
+  <div class="brand">BEAT<span>FIT</span><small>v1.7 웹 시험판</small></div>
   <p class="sub">폰을 세워 두고 몸으로 하는 운동 게임. <b>어깨만 보여도</b> 할 수 있어요. 폰을 <b>세로로 세우면</b> 더 넓게 잡혀요. 시작한 뒤 자리에서 2초간 가만히 서 있으면 돼요.</p>
   <button id="bCourse" class="primary"><span>오늘의 코스 시작</span><small id="courseInfo">5게임 · 약 6분</small></button>
   <div class="row" style="align-items:center;gap:10px">
     <button id="bDuel" style="background:#26304f;border-radius:12px;padding:10px 14px;font-weight:800;font-size:15px;color:#e8ecf7">둘이서 대결: 꺼짐</button>
     <label id="kidWrap" class="hidden"><input type="checkbox" id="kid"> 2번 선수 어린이 보너스 +30%</label>
   </div>
+  <div id="chars" class="row" style="align-items:center;gap:8px"></div>
   <p id="duelHint" class="sub hidden" style="color:#fde047">대결할 게임을 아래에서 고르세요. 1번 선수가 먼저 하고, 이어서 2번 선수가 같은 게임을 해요.</p>
   <div id="cards" class="grid"></div>
   <div class="row">
@@ -100,7 +101,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
-const VER = "v1.6";
+const VER = "v1.7";
 const DEMO = new URLSearchParams(location.search).has("demo");
 const VIEW = DEMO ? new URLSearchParams(location.search).get("view") : null;   // 시험용: 캐릭터를 앞/옆에서 보기
 const DEMO_UPPER = new URLSearchParams(location.search).get("demo") === "upper";   // 시험용: 골반 아래가 안 보이는 상황
@@ -183,18 +184,23 @@ const shL = new THREE.Mesh(sphG, shirt), shR = new THREE.Mesh(sphG, shirt), hdL 
 head.scale.setScalar(0.13); hair.scale.set(0.137, 0.125, 0.137); shL.scale.setScalar(0.075); shR.scale.setScalar(0.075); ftL.scale.set(0.075, 0.055, 0.12); ftR.scale.set(0.075, 0.055, 0.12);
 av.add(torso, hipBall, head, hair, shL, shR, hdL, hdR, ftL, ftR); av.traverse(o => { if (o.isMesh) o.castShadow = true; }); av.visible = false;
 /* ---- 사람 모델: 뼈대를 카메라가 읽은 관절에 맞춰 움직인다 (불러오기 실패 시 도형 캐릭터로 대체) ---- */
-const MODEL_URL = "https://cdn.jsdelivr.net/gh/mrdoob/three.js@r160/examples/models/gltf/Michelle.glb";   // 화면 확인용 임시 모델 (출시 전 교체)
+const MODEL_BASE = "https://cdn.jsdelivr.net/gh/mrdoob/three.js@r160/examples/models/gltf/";              // 화면 확인용 임시 모델들 (출시 전 교체)
+const MODELS = { man: ["Soldier.glb", "남성"], woman: ["Michelle.glb", "여성"], dummy: ["Xbot.glb", "마네킹"] };
+let charKey = "man", loadSeq = 0;
+try { const k = new URLSearchParams(location.search).get("char") || localStorage.getItem("beatfit.char"); if (MODELS[k]) charKey = k; } catch (e) {}
 let rig = null;
 const gloveL = new THREE.Mesh(sphG, gloveM), gloveR = new THREE.Mesh(sphG, gloveM);
 gloveL.visible = gloveR.visible = false; gloveL.castShadow = gloveR.castShadow = true; scene.add(gloveL, gloveR);
 function basis(x, y) { const X = x.clone().normalize(), Z = new THREE.Vector3().crossVectors(X, y).normalize(), Y = new THREE.Vector3().crossVectors(Z, X); return new THREE.Matrix4().makeBasis(X, Y, Z); }
 function setupRig(gltf) {
-  const model = gltf.scene; model.rotation.y = Math.PI; scene.add(model);
+  const model = gltf.scene;
   const tp = (gltf.animations || []).find(a => /t-?pose/i.test(a.name)); if (tp) { const mx = new THREE.AnimationMixer(model); mx.clipAction(tp).play(); mx.update(0); }                       // 화면 안쪽(-Z)을 보게 돌린다
   const bones = {};
   model.traverse(o => { if (o.isSkinnedMesh) { o.castShadow = true; o.frustumCulled = false; } if (o.isBone) bones[o.name.replace(/^mixamorig:?/, "")] = o; });
-  model.updateMatrixWorld(true);
   for (const n of ["Hips", "Neck", "Head", "LeftArm", "LeftForeArm", "LeftHand", "RightArm", "RightForeArm", "RightHand", "LeftUpLeg", "LeftLeg", "LeftFoot", "RightUpLeg", "RightLeg", "RightFoot"]) if (!bones[n]) throw new Error("뼈 없음: " + n);
+  model.rotation.y = 0; model.updateMatrixWorld(true);                 // 모델마다 보는 방향이 달라서, 왼쪽 다리가 화면 왼쪽(-X)에 오도록 맞춘다 = 화면 안쪽을 봄
+  if (bones.LeftUpLeg.getWorldPosition(new THREE.Vector3()).x > bones.RightUpLeg.getWorldPosition(new THREE.Vector3()).x) { model.rotation.y = Math.PI; model.updateMatrixWorld(true); }
+  scene.add(model);
   const wp = b => b.getWorldPosition(new THREE.Vector3()), wq = b => b.getWorldQuaternion(new THREE.Quaternion());
   const chain = (name, child, a, b, leg) => ({ bone: bones[name], restQ: wq(bones[name]), restDir: wp(bones[child]).sub(wp(bones[name])).normalize(), a, b, leg });
   rig = { model, bones, hips: bones.Hips, hipsRestQ: wq(bones.Hips), hipsRestY: wp(bones.Hips).y,
@@ -773,7 +779,16 @@ function loop(ts) {
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
-new GLTFLoader().load(MODEL_URL, g => { try { setupRig(g); } catch (e) { console.warn("모델 설정 실패, 도형 캐릭터 사용", e); if (rig) scene.remove(rig.model); rig = null; } }, undefined, e => console.warn("모델을 불러오지 못해 도형 캐릭터 사용", e));
+function loadChar(key) {
+  charKey = key; try { localStorage.setItem("beatfit.char", key); } catch (e) {} const seq = ++loadSeq;
+  if (rig) { scene.remove(rig.model); rig = null; } gloveL.visible = gloveR.visible = false;
+  for (const b of document.querySelectorAll("#chars button")) { const on = b.dataset.k === key; b.style.background = on ? "#5eead4" : "#26304f"; b.style.color = on ? "#04222a" : "#e8ecf7"; }
+  new GLTFLoader().load(MODEL_BASE + MODELS[key][0], g => { if (seq !== loadSeq) return;
+    try { setupRig(g); } catch (e) { console.warn("모델 설정 실패, 도형 캐릭터 사용", e); scene.remove(g.scene); rig = null; } }, undefined, e => console.warn("모델을 불러오지 못해 도형 캐릭터 사용", e));
+}
+$("chars").innerHTML = "캐릭터 " + Object.entries(MODELS).map(([k, v]) => `<button data-k="${k}" style="border-radius:10px;padding:8px 12px;font-weight:700;font-size:14px">${v[1]}</button>`).join("");
+for (const b of document.querySelectorAll("#chars button")) b.onclick = () => loadChar(b.dataset.k);
+loadChar(charKey);
 if ("serviceWorker" in navigator && !DEMO) navigator.serviceWorker.register("sw.js").catch(() => {});
 </script>
 </body>
