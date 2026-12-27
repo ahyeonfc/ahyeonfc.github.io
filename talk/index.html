@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0e4643">
+<title>바로통역</title>
+<style>
+:root{--deep:#0e4643;--deep2:#17605b;--mint:#c9eee4;--paper:#f4f7f6;--ink:#10201f;--soft:#5b6e6c;--go:#e2502a;--line:#d5dedc}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;overflow:hidden}
+body{font-family:Pretendard,"Apple SD Gothic Neo","Noto Sans KR",Roboto,sans-serif;background:var(--paper);color:var(--ink);word-break:keep-all;overflow-wrap:anywhere}
+button,input{font:inherit;color:inherit}
+button{border:0;cursor:pointer;background:none}
+:focus-visible{outline:3px solid #f2a541;outline-offset:2px}
+[hidden]{display:none!important}
+#talk{height:100dvh;display:grid;grid-template-rows:minmax(0,1fr) auto minmax(0,1fr)}
+.side{position:relative;overflow-y:auto;padding:20px 22px;display:flex;flex-direction:column;gap:14px;scrollbar-width:none}
+.side::-webkit-scrollbar{display:none}
+.side>:first-child{margin-top:auto}
+#sideEn{background:var(--deep);color:#fff}
+#sideEn.flip{transform:rotate(180deg)}
+.them{font-size:clamp(23px,6.6vw,34px);line-height:1.38;font-weight:600}
+.me{font-size:16px;line-height:1.5;color:var(--soft)}
+#sideEn .me{color:var(--mint)}
+.hint{font-size:18px;line-height:1.55;color:var(--soft)}
+#sideEn .hint{color:var(--mint)}
+#bar{display:flex;align-items:center;gap:8px;padding:10px 14px;background:#fff;border-block:1px solid var(--line)}
+#state{flex:1;min-width:0;font-size:15px;line-height:1.35}
+#state small{display:block;color:var(--soft);font-size:13px}
+#meter{width:6px;height:34px;border-radius:3px;background:var(--line);display:flex;align-items:flex-end;overflow:hidden}
+#meter i{display:block;width:100%;height:100%;background:var(--deep2);transform:scaleY(0);transform-origin:bottom}
+.tool{min-width:44px;height:44px;padding:0 10px;border-radius:10px;font-size:14px;background:#e8eeec;white-space:nowrap}
+#stop{background:var(--go);color:#fff;font-weight:700;padding:0 16px}
+#setup{height:100dvh;overflow-y:auto;padding:max(28px,env(safe-area-inset-top)) 22px 32px;max-width:560px;margin:auto;display:flex;flex-direction:column;gap:26px}
+h1{font-size:34px;letter-spacing:-.03em;line-height:1.15}
+#setup p{line-height:1.6;color:var(--soft)}
+label.f{display:block;font-weight:650;margin-bottom:8px}
+#key{width:100%;height:50px;border:1.5px solid #a9b8b5;border-radius:10px;padding:0 14px;background:#fff;font-size:16px}
+#setup small{display:block;margin-top:8px;color:var(--soft);line-height:1.55;font-size:14px}
+fieldset{border:0;padding:0;display:grid;gap:10px}
+legend{font-weight:650;margin-bottom:10px}
+.opt{display:flex;gap:12px;padding:14px;border:1.5px solid var(--line);border-radius:12px;background:#fff;cursor:pointer}
+.opt:has(:checked){border-color:var(--deep2);background:#eaf6f2}
+.opt input{width:20px;height:20px;margin-top:2px;accent-color:var(--deep2);flex:none}
+.opt span{line-height:1.5;color:var(--soft);font-size:15px}.opt b{display:block;color:var(--ink);font-size:16px}
+#start{height:58px;border-radius:14px;background:var(--go);color:#fff;font-size:19px;font-weight:700}
+#start:disabled{opacity:.55}
+#err{color:#a92d0c!important;font-weight:600}
+</style>
+</head>
+<body>
+<form id="setup">
+  <div><h1>바로통역</h1><p style="margin-top:10px">한국어와 영어로 그냥 말하면 됩니다. 말할 때마다 버튼을 누를 필요가 없습니다.</p></div>
+  <div>
+    <label class="f" for="key">Gemini API 키</label>
+    <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="여기에 붙여넣기">
+    <small>키는 이 휴대폰 브라우저에만 저장되고, Google에 연결할 때만 쓰입니다. 무료 등급에서는 대화 내용이 Google 제품 개선에 쓰일 수 있습니다.</small>
+  </div>
+  <fieldset><legend>소리를 어떻게 들을까요?</legend>
+    <label class="opt"><input type="radio" name="mode" value="split" checked><span><b>이어폰 한쪽씩 나눠 끼기</b>말하는 도중에 바로 통역이 들립니다. 왼쪽은 한국어, 오른쪽은 영어입니다.</span></label>
+    <label class="opt"><input type="radio" name="mode" value="speaker"><span><b>휴대폰 스피커</b>말을 잠깐 멈추면 통역이 나옵니다. 나오는 동안에는 마이크가 쉽니다.</span></label>
+  </fieldset>
+  <p id="err" role="alert" hidden></p>
+  <button id="start" type="submit">대화 시작</button>
+</form>
+
+<main id="talk" hidden>
+  <section id="sideEn" class="side flip" lang="en" aria-label="English" aria-live="polite"></section>
+  <div id="bar">
+    <div id="meter" aria-hidden="true"><i></i></div>
+    <div id="state" role="status"></div>
+    <button class="tool" id="ears">좌우 확인</button>
+    <button class="tool" id="flip">뒤집기</button>
+    <button class="tool" id="save">저장</button>
+    <button class="tool" id="stop">끝내기</button>
+  </div>
+  <section id="sideKo" class="side" lang="ko" aria-label="한국어" aria-live="polite"></section>
+</main>
+
+<script>
+'use strict';
+/* 구조: 마이크 1개 → 통역 세션 2개(→영어, →한국어)에 동시에 전송.
+   echoTargetLanguage=false 이므로 각 세션은 "이미 목표 언어인 말"에는 침묵한다.
+   즉 언어 감지나 화자 전환 버튼 없이 양방향이 된다. */
+const CFG = {
+  model: 'models/gemini-4-live-translate',
+  url: 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent',
+  inRate: 16000, outRate: 24000,
+  chunkMs: 100,
+  rotateMs: 8 * 60e3,     // 문맥이 차기 전에 새 세션으로 교체
+  forceSwapMs: 30e3,      // 교체 예정인데 계속 말하는 중이면 최대 대기
+  pendingMax: 100,        // 재연결 중 보관할 조각 수(10초)
+  pauseMs: 700,           // 스피커 모드: 이만큼 조용하면 재생
+  tailMs: 300,            // 스피커 모드: 재생 후 잔향 대기
+  gapMs: 2200             // 자막 줄바꿈 간격
+};
+const $ = id => document.getElementById(id);
+const store = { get(k){try{return localStorage.getItem(k)}catch{return null}}, set(k,v){try{localStorage.setItem(k,v)}catch{}} };
+const now = () => performance.now();
+
+/* ---------- 오디오 변환 ---------- */
+function pcmToB64(i16){
+  const u = new Uint8Array(i16.buffer, i16.byteOffset, i16.byteLength); let s = '';
+  for (let i = 0; i < u.length; i += 4096) s += String.fromCharCode.apply(null, u.subarray(i, i + 4096));
+  return btoa(s);
+}
+function b64ToF32(b64){
+  const s = atob(b64), n = s.length >> 1, f = new Float32Array(n);
+  for (let i = 0; i < n; i++){
+    let v = s.charCodeAt(2*i) | (s.charCodeAt(2*i+1) << 8);
+    if (v > 32767) v -= 65536; f[i] = v / 32768;
+  }
+  return f;
+}
+const WORKLET = `
+class Cap extends AudioWorkletProcessor{
+  constructor(o){super();this.step=sampleRate/o.processorOptions.rate;this.n=o.processorOptions.size;
+    this.out=new Int16Array(this.n);this.k=0;this.pos=0;this.prev=0;this.sq=0}
+  process(inp){
+    const x=inp[0][0]; if(!x) return true;
+    while(this.pos<x.length){
+      const i=Math.floor(this.pos),a=i?x[i-1]:this.prev,b=x[i],v=Math.max(-1,Math.min(1,a+(b-a)*(this.pos-i)));
+      this.out[this.k++]=v*32767; this.sq+=v*v; this.pos+=this.step;
+      if(this.k===this.n){const c=this.out;this.port.postMessage({pcm:c,rms:Math.sqrt(this.sq/this.n)},[c.buffer]);
+        this.out=new Int16Array(this.n);this.k=0;this.sq=0}
+    }
+    this.pos-=x.length;this.prev=x[x.length-1];return true}
+}
+registerProcessor('cap',Cap);`;
+
+/* ---------- 말하는 중인지 판단 (주변 소음에 맞춰 기준이 움직임) ---------- */
+class Vad{
+  constructor(){this.floor=.006;this.lastVoice=-1e9}
+  push(rms){
+    this.floor += (rms - this.floor) * (rms < this.floor ? .3 : .01);
+    this.floor = Math.max(.001, Math.min(.05, this.floor));
+    if (rms > Math.max(.008, this.floor * 2.8)) this.lastVoice = now();
+  }
+  quiet(ms){return now() - this.lastVoice > ms}
+}
+
+/* ---------- 재생 ---------- */
+class Player{
+  constructor(ctx, mode){
+    this.ctx = ctx; this.mode = mode; this.held = []; this.end = {ko:0, en:0};
+    this.bus = {};
+    for (const [t, p] of [['ko', -1], ['en', 1]]){
+      const n = ctx.createStereoPanner(); n.pan.value = mode === 'split' ? p : 0;
+      n.connect(ctx.destination); this.bus[t] = n;
+    }
+  }
+  push(target, f32){ this.mode === 'split' ? this.play(target, f32) : this.held.push([target, f32]); }
+  release(){ for (const [t, f] of this.held) this.play(t, f); this.held = []; }
+  play(target, f32){
+    if (!f32.length) return;
+    const b = this.ctx.createBuffer(1, f32.length, CFG.outRate); b.copyToChannel(f32, 0);
+    const s = this.ctx.createBufferSource(); s.buffer = b; s.connect(this.bus[target]);
+    const head = this.mode === 'split' ? this.end[target] : Math.max(this.end.ko, this.end.en);
+    const at = Math.max(this.ctx.currentTime + (head > this.ctx.currentTime ? 0 : .08), head);
+    s.start(at); this.end[target] = at + b.duration;
+  }
+  busy(tail = 0){ return this.ctx.currentTime < Math.max(this.end.ko, this.end.en) + tail / 1000; }
+  beep(){
+    ['ko', 'en'].forEach((t, i) => {
+      const o = this.ctx.createOscillator(), g = this.ctx.createGain(), at = this.ctx.currentTime + .05 + i * .7;
+      o.frequency.value = i ? 880 : 440; g.gain.setValueAtTime(.18, at); g.gain.linearRampToValueAtTime(0, at + .5);
+      o.connect(g).connect(this.bus[t]); o.start(at); o.stop(at + .5);
+    });
+  }
+}
+
+/* ---------- 통역 연결 ---------- */
+let shape = 0;   // 설정 형식: 0 = API 레퍼런스 형식, 1 = 가이드 형식
+function setupMessage(target){
+  const gen = { responseModalities: ['AUDIO'], translationConfig: { targetLanguageCode: target, echoTargetLanguage: false } };
+  const tr = { inputAudioTranscription: {}, outputAudioTranscription: {} };
+  return { setup: shape ? { model: CFG.model, generationConfig: { ...gen, ...tr } } : { model: CFG.model, generationConfig: gen, ...tr } };
+}
+class Conn{
+  constructor(target, key, on){
+    this.ready = false; this.born = now(); this.on = on; this.usedShape = shape;
+    const ws = this.ws = new WebSocket(CFG.url + '?key=' + encodeURIComponent(key));
+    ws.binaryType = 'arraybuffer';
+    ws.onopen = () => ws.send(JSON.stringify(setupMessage(target)));
+    ws.onmessage = e => {
+      let m; try { m = JSON.parse(typeof e.data === 'string' ? e.data : new TextDecoder().decode(e.data)); } catch { return; }
+      if (m.setupComplete){ this.ready = true; on.ready(this); }
+      if (m.goAway) on.goAway(this);
+      if (m.serverContent) on.content(m.serverContent);
+    };
+    ws.onclose = e => on.close(this, e);
+  }
+  send(b64){ this.ws.send(JSON.stringify({ realtimeInput: { audio: { data: b64, mimeType: 'audio/pcm;rate=' + CFG.inRate } } })); }
+  close(){ this.dead = true; try { this.ws.close(1000); } catch {} }
+}
+class Lane{
+  constructor(target, key, app){
+    Object.assign(this, { target, key, app, cur: null, next: null, pending: [], fails: 0, dueAt: 0, everReady: false });
+    this.connect();
+  }
+  connect(){
+    if (this.stopped) return;
+    this.next = new Conn(this.target, this.key, {
+      ready: c => { this.fails = 0; this.everReady = true; if (!this.cur) this.swap(); this.app.status(); },
+      goAway: c => { if (c === this.cur) this.renew(); },
+      content: s => this.app.content(this.target, s),
+      close: (c, e) => this.closed(c, e)
+    });
+  }
+  renew(){ if (!this.dueAt){ this.dueAt = now(); if (!this.next) this.connect(); } }
+  swap(){
+    const old = this.cur; this.cur = this.next; this.next = null; this.dueAt = 0;
+    for (const b of this.pending) this.cur.send(b); this.pending = [];
+    if (old){ this.old = old; setTimeout(() => old.close(), 8000); }   // 남은 통역 음성은 끝까지 받는다
+  }
+  closed(c, e){
+    if (c.dead || this.stopped) return;
+    if (c !== this.cur && c !== this.next) return;
+    if (c === this.cur) this.cur = null; else this.next = null;
+    if (!c.ready && e.code === 1007 && c.usedShape === 0 && /unknown name|cannot find field/i.test(e.reason)){ shape = 1; return this.connect(); }
+    if (!c.ready && !this.everReady && (e.reason || this.fails >= 2)) return this.app.fatal(e);
+    if (this.cur == null && this.next == null || this.dueAt && !this.next){
+      const wait = Math.min(8000, 300 * 2 ** this.fails++);
+      setTimeout(() => { if (!this.next && !this.stopped) this.connect(); }, wait);
+    } else if (this.cur == null && this.next && this.next.ready) this.swap();
+    this.app.status();
+  }
+  feed(b64, quiet){
+    if (this.cur && now() - this.cur.born > CFG.rotateMs) this.renew();
+    if (this.dueAt && this.next && this.next.ready && (quiet || now() - this.dueAt > CFG.forceSwapMs)) this.swap();
+    if (this.cur && this.cur.ws.readyState === 1) this.cur.send(b64);
+    else { this.pending.push(b64); if (this.pending.length > CFG.pendingMax) this.pending.shift(); }
+  }
+  stop(){ this.stopped = true; for (const c of [this.cur, this.next, this.old]) c && c.close(); }
+}
+
+/* ---------- 자막 ---------- */
+class Captions{
+  constructor(){
+    this.open = {}; this.log = [];
+    $('sideKo').innerHTML = '<p class="hint">편하게 말씀하세요. 상대방 말은 여기에 한국어로 나옵니다.</p>';
+    $('sideEn').innerHTML = '<p class="hint">Just start talking. What the other person says will appear here in English.</p>';
+  }
+  add(side, kind, text){
+    if (!text) return;
+    const id = side + kind, box = $(side === 'ko' ? 'sideKo' : 'sideEn');
+    let o = this.open[id];
+    if (!o || now() - o.t > CFG.gapMs){
+      if (!text.trim()) return;
+      const h = box.querySelector('.hint'); if (h) h.remove();
+      o = this.open[id] = { el: document.createElement('p'), rec: { at: new Date(), side, kind, text: '' } };
+      o.el.className = kind; box.append(o.el); this.log.push(o.rec);
+      while (box.children.length > 60) box.firstChild.remove();
+    }
+    o.t = now(); o.rec.text += text; o.el.textContent = o.rec.text.trim();
+    box.scrollTop = box.scrollHeight;
+  }
+  text(){
+    const n = { kome: '한국어(말함)', enthem: '→ 영어', enme: '영어(말함)', kothem: '→ 한국어' };
+    return this.log.map(r => `[${r.at.toLocaleTimeString('ko-KR')}] ${n[r.side + r.kind]}: ${r.text.trim()}`).join('\n');
+  }
+}
+
+/* ---------- 앱 ---------- */
+class App{
+  async start(key, mode){
+    this.mode = mode;
+    this.ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
+    this.ctx.resume();
+    // echoCancellation을 켜면 휴대폰이 통화 모드로 바뀌어 좌우 구분이 사라질 수 있어 끈다.
+    this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    const url = URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' }));
+    await this.ctx.audioWorklet.addModule(url); URL.revokeObjectURL(url);
+    this.vad = new Vad(); this.player = new Player(this.ctx, mode); this.cap = new Captions(); this.lastHeard = -1e9;
+    const size = CFG.inRate * CFG.chunkMs / 1000;
+    this.silence = pcmToB64(new Int16Array(size));
+    const src = this.ctx.createMediaStreamSource(this.stream);
+    const lp = [.54, 1.31].map(q => { const f = this.ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 7000; f.Q.value = 20*Math.log10(q); return f; });
+    const node = new AudioWorkletNode(this.ctx, 'cap', { numberOfOutputs: 1, channelCount: 1, channelCountMode: 'explicit', processorOptions: { rate: CFG.inRate, size } });
+    src.connect(lp[0]).connect(lp[1]).connect(node).connect(this.ctx.destination);
+    node.port.onmessage = e => this.onMic(e.data);
+    this.stream.getAudioTracks()[0].onended = () => this.fatal({ reason: '마이크 연결이 끊겼습니다. 다시 시작해 주세요.' });
+    this.lanes = ['en', 'ko'].map(t => new Lane(t, key, this));
+    this.lock(); this.onVis = () => { if (!document.hidden){ this.lock(); this.ctx.resume(); } };
+    document.addEventListener('visibilitychange', this.onVis);
+    this.status();
+  }
+  async lock(){ try { this.wake = await navigator.wakeLock.request('screen'); } catch {} }
+  onMic({ pcm, rms }){
+    if (this.done) return;
+    const gated = this.mode === 'speaker' && this.player.busy(CFG.tailMs);
+    if (!gated) this.vad.push(rms);
+    // 스피커 모드: 말이 끝났을 때(또는 시끄러워도 새 말이 안 들릴 때) 모아 둔 통역을 재생
+    if (this.player.held.length && (gated || this.vad.quiet(CFG.pauseMs) || now() - this.lastHeard > 2500)) this.player.release();
+    const b64 = gated ? this.silence : pcmToB64(pcm), quiet = this.vad.quiet(1000);
+    for (const l of this.lanes) l.feed(b64, quiet);
+    $('meter').firstChild.style.transform = `scaleY(${gated ? 0 : Math.min(1, rms * 7)})`;
+    this.status(gated);
+  }
+  content(target, s){
+    if (this.done) return;
+    const src = target === 'en' ? 'ko' : 'en';
+    const heard = s.inputTranscription && s.inputTranscription.text;
+    if (heard){
+      this.lastHeard = now();
+      // 두 세션이 같은 말을 받아 적으므로, 실제로 통역하는 쪽 것만 화면에 쓴다
+      const hangul = /[가-힣ㄱ-ㅎ]/.test(heard), latin = /[a-z]/i.test(heard), o = this.cap.open[src + 'me'];
+      const mine = src === 'ko' ? hangul : latin && !hangul;
+      if (mine || (!hangul && !latin && o && now() - o.t < 800)) this.cap.add(src, 'me', heard);
+    }
+    if (s.outputTranscription) this.cap.add(target, 'them', s.outputTranscription.text);
+    for (const p of (s.modelTurn && s.modelTurn.parts) || [])
+      if (p.inlineData && p.inlineData.data) this.player.push(target, b64ToF32(p.inlineData.data));
+  }
+  status(gated){
+    if (this.done || !this.lanes) return;
+    const up = this.lanes.filter(l => l.cur).length, again = this.lanes.some(l => l.everReady);
+    const [a, b] = up < 2 ? (again ? ['다시 연결 중', '말씀은 잠시 보관됩니다'] : ['연결 중', 'Connecting'])
+      : gated ? ['통역 중', 'Please wait'] : ['듣는 중', 'Listening'];
+    if (this.shown === a) return; this.shown = a;
+    $('state').textContent = a; const s = document.createElement('small'); s.textContent = b; $('state').append(s);
+  }
+  fatal(e){
+    if (this.done) return;
+    const r = e.reason || '';
+    const msg = /마이크/.test(r) ? r
+      : /api key|credential|permission/i.test(r) ? 'API 키를 확인해 주세요. Google 응답: ' + r
+      : /quota|exhausted|billing/i.test(r) ? '사용 한도에 걸렸습니다. Google 응답: ' + r
+      : '연결하지 못했습니다. ' + (r ? 'Google 응답: ' + r : '인터넷 연결과 API 키를 확인해 주세요. (코드 ' + e.code + ')');
+    this.stop(); showSetup(msg);
+  }
+  stop(){
+    this.done = true;
+    (this.lanes || []).forEach(l => l.stop());
+    if (this.stream) this.stream.getTracks().forEach(t => { t.onended = null; t.stop(); });
+    if (this.ctx) this.ctx.close();
+    if (this.wake) this.wake.release().catch(() => {});
+    if (this.onVis) document.removeEventListener('visibilitychange', this.onVis);
+  }
+}
+
+let app = null;
+function showSetup(msg){ $('talk').hidden = true; $('setup').hidden = false; $('start').disabled = false; $('err').hidden = !msg; $('err').textContent = msg || ''; }
+$('key').value = store.get('talk.key') || '';
+{ const m = store.get('talk.mode'); if (m === 'speaker' || m === 'split') document.querySelector(`[name=mode][value=${m}]`).checked = true; }
+
+$('setup').onsubmit = async e => {
+  e.preventDefault();
+  const key = $('key').value.trim(), mode = document.querySelector('[name=mode]:checked').value;
+  if (!key) return showSetup('Gemini API 키를 먼저 넣어 주세요.');
+  if (!navigator.mediaDevices) return showSetup('마이크는 https 주소에서만 쓸 수 있습니다. GitHub Pages에 올린 주소로 열어 주세요.');
+  store.set('talk.key', key); store.set('talk.mode', mode);
+  $('start').disabled = true; $('err').hidden = true; shape = 0;
+  const a = app = new App();
+  try {
+    await a.start(key, mode);
+    if (!a.done){ $('setup').hidden = true; $('talk').hidden = false; $('ears').hidden = mode !== 'split'; }
+  } catch (x) {
+    a.stop();
+    showSetup(x.name === 'NotAllowedError' ? '마이크 권한이 꺼져 있습니다. 브라우저의 사이트 설정에서 마이크를 허용해 주세요.'
+      : x.name === 'NotFoundError' ? '마이크를 찾지 못했습니다.' : '시작하지 못했습니다: ' + x.message);
+  }
+};
+let armed = 0;
+$('stop').onclick = () => {
+  // 대화 기록이 있으면 한 번 더 눌러야 끝난다 (실수 방지)
+  if (app.cap.log.length && now() - armed > 3000){ armed = now(); $('stop').textContent = '한 번 더'; setTimeout(() => $('stop').textContent = '끝내기', 3000); return; }
+  app.stop(); showSetup();
+};
+$('flip').onclick = () => $('sideEn').classList.toggle('flip');
+$('ears').onclick = () => app.player.beep();
+$('save').onclick = () => {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([app.cap.text() || '기록이 없습니다.'], { type: 'text/plain' }));
+  a.download = '통역기록.txt'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+};
+</script>
+</body>
+</html>
