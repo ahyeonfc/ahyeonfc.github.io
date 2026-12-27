@@ -62,8 +62,8 @@ legend{font-weight:650;margin-bottom:10px}
 <form id="setup">
   <div><h1>바로통역</h1><p style="margin-top:10px">한국어와 영어로 마주 보고 대화하세요.</p></div>
   <fieldset><legend>어떤 방식으로 할까요?</legend>
-    <label class="opt"><input type="radio" name="plan" value="free" checked><span><b>무료</b>한 사람씩 번갈아 말합니다. 말을 멈추면 통역이 나오고, 이어서 상대방 말을 듣습니다. 키가 필요 없습니다.</span></label>
-    <label class="opt"><input type="radio" name="plan" value="live"><span><b>실시간</b>말하는 도중에 통역됩니다. Gemini API 키가 필요합니다.</span></label>
+    <label class="opt"><input type="radio" name="plan" value="free" checked><span><b>무료</b>말하는 도중에 번역 글자가 뜨고, 잠깐 멈추면 소리로 나옵니다. 한 사람씩 번갈아 말합니다.</span></label>
+    <label class="opt"><input type="radio" name="plan" value="live"><span><b>실시간 (유료)</b>말하는 도중에 소리까지 통역됩니다. 잔액이 있는 Gemini API 키가 필요합니다.</span></label>
   </fieldset>
   <p id="freeNote" style="font-size:14px">음성은 브라우저의 음성 인식(Google 등)으로 처리됩니다. 휴대폰 안에서 번역할 수 없으면 문장을 MyMemory 번역 서비스로 보내니, 비밀 이야기나 개인정보는 말하지 마세요.</p>
   <div id="keyBox" hidden>
@@ -324,7 +324,7 @@ class Free{
     }
   }
   idle(a = '버튼을 누르고 말하기', b = 'Tap and speak'){ this.cancel(); this.buttons(); this.state(a, b); }
-  cancel(){ this.gen++; this.lang = null; if (this.rec){ try { this.rec.abort(); } catch {} this.rec = null; } speechSynthesis.cancel(); }
+  cancel(){ this.gen++; clearTimeout(this.pause); this.lang = null; if (this.rec){ try { this.rec.abort(); } catch {} this.rec = null; } speechSynthesis.cancel(); }
   tap(lang){
     if (this.lang === lang && this.rec){ try { this.rec.stop(); } catch {} return; }
     this.empty = 0; this.cancel(); this.listen(lang);
@@ -333,6 +333,7 @@ class Free{
     if (this.done) return;
     const g = ++this.gen, rec = this.rec = new this.SR(), line = this.cap.line(lang, 'me live');
     let text = '', err = '';
+    this.draft = { busy: false, at: -1e9, src: '', out: '', line: null };
     this.lang = lang; rec.lang = TAG[lang]; rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
     rec.onresult = e => {
       if (g !== this.gen) return;
@@ -342,7 +343,10 @@ class Free{
         if (!t) continue;
         if (last && t.startsWith(last)) parts[parts.length - 1] = t; else if (!last || !last.startsWith(t)) parts.push(t);
       }
-      text = parts.join(' '); if (text) line.set(text);
+      const t = parts.join(' '); if (!t || t === text) return;
+      text = t; line.set(text); this.preview(lang, text, g);
+      // 말이 1.1초 멈추면 휴대폰이 끝내 주기를 기다리지 않고 바로 마무리
+      clearTimeout(this.pause); this.pause = setTimeout(() => { if (g === this.gen && this.rec === rec) try { rec.stop(); } catch {} }, 1100);
     };
     rec.onerror = e => { err = e.error; };
     rec.onend = () => setTimeout(() => {  // 마지막 결과가 종료 뒤에 오는 기기 대비
@@ -359,13 +363,26 @@ class Free{
     this.buttons(lang); this.state(lang === 'ko' ? '한국어 듣는 중' : '영어 듣는 중', lang === 'ko' ? 'Korean' : 'English');
     try { rec.start(); } catch { this.idle(); }
   }
+  // 말하는 도중의 번역 자막. 인터넷 번역은 하루 한도가 있어 드물게 보낸다
+  async preview(lang, text, g){
+    const d = this.draft, onPhone = !!this.local[lang];
+    if (d.busy || now() - d.at < (onPhone ? 350 : 2000) || Math.abs(text.length - d.src.length) < (onPhone ? 2 : 10)) return;
+    d.busy = true; d.at = now();
+    try {
+      const out = await this.translate(lang, text);
+      if (g === this.gen && !d.closed){
+        d.src = text; d.out = out;
+        d.line = d.line || this.cap.line(other(lang), 'them live'); d.line.set(out);
+      }
+    } catch {} finally { d.busy = false; }
+  }
   async relay(lang, text, g){
     this.empty = 0; this.buttons(); this.state('번역 중', 'Translating');
-    const to = other(lang); let out;
-    try { out = await this.translate(lang, text); }
+    const to = other(lang), d = this.draft; let out; d.closed = true;
+    try { out = d.src === text ? d.out : await this.translate(lang, text); }
     catch (e){ if (g === this.gen) this.idle(e.message === 'limit' ? '오늘 무료 번역을 다 썼습니다' : '번역하지 못했습니다', e.message === 'limit' ? 'Daily limit reached' : 'Please try again'); return; }
     if (g !== this.gen) return;
-    this.cap.line(to, 'them').set(out);
+    const line = d.line || this.cap.line(to, 'them'); line.el.classList.remove('live'); line.set(out);
     this.state('통역 중', 'Speaking');
     await this.say(to, out);
     if (g !== this.gen) return;
