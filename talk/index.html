@@ -18,8 +18,14 @@ button{border:0;cursor:pointer;background:none}
 .side{position:relative;overflow-y:auto;padding:20px 22px;display:flex;flex-direction:column;gap:14px;scrollbar-width:none}
 .side::-webkit-scrollbar{display:none}
 .side>:first-child{margin-top:auto}
-#sideEn{background:var(--deep);color:#fff}
-#sideEn.flip{transform:rotate(180deg)}
+.panel{min-height:0;display:flex;flex-direction:column}
+.panel .side{flex:1;min-height:0}
+#panelEn{background:var(--deep);color:#fff}
+#panelEn.flip{transform:rotate(180deg)}
+.mic{flex:none;margin:0 18px 16px;height:60px;border-radius:14px;font-size:19px;font-weight:700;background:var(--deep);color:#fff}
+#micEn{background:var(--mint);color:var(--deep)}
+.mic.on{background:var(--go)!important;color:#fff!important}
+.live{opacity:.6}
 .them{font-size:clamp(23px,6.6vw,34px);line-height:1.38;font-weight:600}
 .me{font-size:16px;line-height:1.5;color:var(--soft)}
 #sideEn .me{color:var(--mint)}
@@ -54,14 +60,19 @@ legend{font-weight:650;margin-bottom:10px}
 </head>
 <body>
 <form id="setup">
-  <div><h1>바로통역</h1><p style="margin-top:10px">한국어와 영어로 그냥 말하면 됩니다. 말할 때마다 버튼을 누를 필요가 없습니다.</p></div>
-  <div>
+  <div><h1>바로통역</h1><p style="margin-top:10px">한국어와 영어로 마주 보고 대화하세요.</p></div>
+  <fieldset><legend>어떤 방식으로 할까요?</legend>
+    <label class="opt"><input type="radio" name="plan" value="free" checked><span><b>무료</b>한 사람씩 번갈아 말합니다. 말을 멈추면 통역이 나오고, 이어서 상대방 말을 듣습니다. 키가 필요 없습니다.</span></label>
+    <label class="opt"><input type="radio" name="plan" value="live"><span><b>실시간</b>말하는 도중에 통역됩니다. Gemini API 키가 필요합니다.</span></label>
+  </fieldset>
+  <p id="freeNote" style="font-size:14px">음성은 브라우저의 음성 인식(Google 등)으로 처리됩니다. 휴대폰 안에서 번역할 수 없으면 문장을 MyMemory 번역 서비스로 보내니, 비밀 이야기나 개인정보는 말하지 마세요.</p>
+  <div id="keyBox" hidden>
     <label class="f" for="key">Gemini API 키</label>
     <input id="key" type="text" class="mask" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="AQ. 로 시작하는 키 붙여넣기">
     <div class="row"><span id="keyinfo" role="status"></span><button type="button" class="tool" id="show">보기</button><button type="button" class="tool" id="clear">지우기</button></div>
     <small>키는 이 휴대폰 브라우저에만 저장되고, Google에 연결할 때만 쓰입니다. 무료 등급에서는 대화 내용이 Google 제품 개선에 쓰일 수 있습니다.</small>
   </div>
-  <fieldset><legend>소리를 어떻게 들을까요?</legend>
+  <fieldset id="modeBox" hidden><legend>소리를 어떻게 들을까요?</legend>
     <label class="opt"><input type="radio" name="mode" value="split" checked><span><b>이어폰 한쪽씩 나눠 끼기</b>말하는 도중에 바로 통역이 들립니다. 왼쪽은 한국어, 오른쪽은 영어입니다.</span></label>
     <label class="opt"><input type="radio" name="mode" value="speaker"><span><b>휴대폰 스피커</b>말을 잠깐 멈추면 통역이 나옵니다. 나오는 동안에는 마이크가 쉽니다.</span></label>
   </fieldset>
@@ -70,16 +81,17 @@ legend{font-weight:650;margin-bottom:10px}
 </form>
 
 <main id="talk" hidden>
-  <section id="sideEn" class="side flip" lang="en" aria-label="English" aria-live="polite"></section>
+  <section id="panelEn" class="panel flip" lang="en" aria-label="English"><div id="sideEn" class="side" aria-live="polite"></div><button class="mic" id="micEn">Speak English</button></section>
   <div id="bar">
     <div id="meter" aria-hidden="true"><i></i></div>
     <div id="state" role="status"></div>
+    <button class="tool" id="auto" aria-pressed="true">번갈아 켬</button>
     <button class="tool" id="ears">좌우 확인</button>
     <button class="tool" id="flip">뒤집기</button>
     <button class="tool" id="save">저장</button>
     <button class="tool" id="stop">끝내기</button>
   </div>
-  <section id="sideKo" class="side" lang="ko" aria-label="한국어" aria-live="polite"></section>
+  <section id="panelKo" class="panel" lang="ko" aria-label="한국어"><div id="sideKo" class="side" aria-live="polite"></div><button class="mic" id="micKo">한국어로 말하기</button></section>
 </main>
 
 <script>
@@ -260,9 +272,138 @@ class Captions{
     o.t = now(); o.rec.text += text; o.el.textContent = o.rec.text.trim();
     box.scrollTop = box.scrollHeight;
   }
+  line(side, kind){
+    const box = $(side === 'ko' ? 'sideKo' : 'sideEn'), el = document.createElement('p'), rec = { at: new Date(), side, kind: kind.split(' ')[0], text: '' };
+    el.className = kind;
+    return { el, set: t => {
+      if (!el.isConnected){ const h = box.querySelector('.hint'); if (h) h.remove(); box.append(el); this.log.push(rec); while (box.children.length > 60) box.firstChild.remove(); }
+      rec.text = el.textContent = t; box.scrollTop = box.scrollHeight;
+    } };
+  }
   text(){
     const n = { kome: '한국어(말함)', enthem: '→ 영어', enme: '영어(말함)', kothem: '→ 한국어' };
     return this.log.map(r => `[${r.at.toLocaleTimeString('ko-KR')}] ${n[r.side + r.kind]}: ${r.text.trim()}`).join('\n');
+  }
+}
+
+/* ---------- 무료 방식: 음성 인식 → 번역 → 음성 읽기 ---------- */
+const other = l => l === 'ko' ? 'en' : 'ko';
+const TAG = { ko: 'ko-KR', en: 'en-US' };
+function splitBytes(t, max){           // MyMemory는 한 번에 500바이트까지
+  const enc = new TextEncoder(), out = []; let cur = '';
+  for (const w of t.split(/(?<=[.?!\s])/)){
+    if (cur && enc.encode(cur + w).length > max){ out.push(cur); cur = ''; }
+    for (const ch of w){ if (enc.encode(cur + ch).length > max){ out.push(cur); cur = ''; } cur += ch; }
+  }
+  if (cur.trim()) out.push(cur);
+  return out;
+}
+class Free{
+  start(){
+    this.SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!this.SR || !window.speechSynthesis) throw Error('이 브라우저에는 음성 인식이 없습니다. 크롬(Chrome)으로 열어 주세요.');
+    this.cap = new Captions(); this.gen = 0; this.empty = 0; this.auto = true; this.local = {};
+    $('sideKo').innerHTML = '<p class="hint">아래 버튼을 누르고 한국어로 말하세요. 말을 멈추면 상대방에게 영어로 들립니다.</p>';
+    $('sideEn').innerHTML = '<p class="hint">Tap the button and speak English. Pause when you are done, and it will be spoken in Korean.</p>';
+    speechSynthesis.getVoices();
+    speechSynthesis.speak(new SpeechSynthesisUtterance(''));   // 휴대폰에서 소리 재생 허용
+    for (const l of ['ko', 'en']) this.prepare(l);
+    this.lock(); this.onVis = () => { if (document.hidden) this.idle(); else this.lock(); };
+    document.addEventListener('visibilitychange', this.onVis);
+    this.idle();
+  }
+  async lock(){ try { this.wake = await navigator.wakeLock.request('screen'); } catch {} }
+  async prepare(src){                   // 크롬 내장 번역이 있으면 휴대폰 안에서 번역
+    if (!('Translator' in self)) return;
+    try { this.local[src] = await Translator.create({ sourceLanguage: src, targetLanguage: other(src) }); } catch {}
+  }
+  state(a, b){ $('state').textContent = a; const s = document.createElement('small'); s.textContent = b; $('state').append(s); }
+  buttons(lang){
+    for (const [l, id, off, on] of [['ko', 'micKo', '한국어로 말하기', '듣는 중 · 다 말했으면 누르기'], ['en', 'micEn', 'Speak English', 'Listening · tap when done']]){
+      $(id).classList.toggle('on', l === lang); $(id).textContent = l === lang ? on : off;
+    }
+  }
+  idle(a = '버튼을 누르고 말하기', b = 'Tap and speak'){ this.cancel(); this.buttons(); this.state(a, b); }
+  cancel(){ this.gen++; this.lang = null; if (this.rec){ try { this.rec.abort(); } catch {} this.rec = null; } speechSynthesis.cancel(); }
+  tap(lang){
+    if (this.lang === lang && this.rec){ try { this.rec.stop(); } catch {} return; }
+    this.empty = 0; this.cancel(); this.listen(lang);
+  }
+  listen(lang){
+    if (this.done) return;
+    const g = ++this.gen, rec = this.rec = new this.SR(), line = this.cap.line(lang, 'me live');
+    let text = '', err = '';
+    this.lang = lang; rec.lang = TAG[lang]; rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
+    rec.onresult = e => {
+      if (g !== this.gen) return;
+      const parts = [];                 // 안드로이드는 앞말을 포함해 다시 보내기도 하므로 겹치면 바꾼다
+      for (const x of e.results){
+        const t = x[0].transcript.trim(), last = parts[parts.length - 1];
+        if (!t) continue;
+        if (last && t.startsWith(last)) parts[parts.length - 1] = t; else if (!last || !last.startsWith(t)) parts.push(t);
+      }
+      text = parts.join(' '); if (text) line.set(text);
+    };
+    rec.onerror = e => { err = e.error; };
+    rec.onend = () => setTimeout(() => {  // 마지막 결과가 종료 뒤에 오는 기기 대비
+      if (g !== this.gen) return;
+      this.rec = null; this.lang = null; line.el.classList.remove('live');
+      if (text) return this.relay(lang, text, g);
+      if (err === 'not-allowed') return this.fatal('마이크 권한이 꺼져 있습니다. 브라우저의 사이트 설정에서 마이크를 허용해 주세요.');
+      if (err === 'service-not-allowed' || err === 'language-not-supported') return this.fatal('이 브라우저에서는 음성 인식을 쓸 수 없습니다. 크롬(Chrome)으로 열어 주세요.');
+      if (err === 'audio-capture') return this.fatal('마이크를 찾지 못했습니다.');
+      if (err === 'network') return this.idle('인터넷 연결을 확인하세요', 'Check your connection');
+      if (++this.empty < 2 && this.auto) return this.listen(lang);
+      this.idle();
+    }, 250);
+    this.buttons(lang); this.state(lang === 'ko' ? '한국어 듣는 중' : '영어 듣는 중', lang === 'ko' ? 'Korean' : 'English');
+    try { rec.start(); } catch { this.idle(); }
+  }
+  async relay(lang, text, g){
+    this.empty = 0; this.buttons(); this.state('번역 중', 'Translating');
+    const to = other(lang); let out;
+    try { out = await this.translate(lang, text); }
+    catch (e){ if (g === this.gen) this.idle(e.message === 'limit' ? '오늘 무료 번역을 다 썼습니다' : '번역하지 못했습니다', e.message === 'limit' ? 'Daily limit reached' : 'Please try again'); return; }
+    if (g !== this.gen) return;
+    this.cap.line(to, 'them').set(out);
+    this.state('통역 중', 'Speaking');
+    await this.say(to, out);
+    if (g !== this.gen) return;
+    this.auto ? this.listen(to) : this.idle();
+  }
+  async translate(src, text){
+    if (this.local[src]){ try { const t = await this.local[src].translate(text); if (t && t.trim()) return t.trim(); } catch {} }
+    const out = [];
+    for (const q of splitBytes(text, 450)){
+      const c = new AbortController(), k = setTimeout(() => c.abort(), 10000);
+      try {
+        const res = await fetch('https://api.mymemory.translated.net/get?mt=1&langpair=' + src + '%7C' + other(src) + '&q=' + encodeURIComponent(q.trim()), { signal: c.signal });
+        const j = await res.json().catch(() => ({}));
+        const plain = (j.responseData && j.responseData.translatedText) || '';
+        if (res.status === 429 || +j.responseStatus === 429 || /MYMEMORY WARNING/i.test(plain)) throw Error('limit');
+        // 남이 올린 비슷한 문장보다 기계 번역 결과를 우선한다
+        const mt = (j.matches || []).find(m => /^MT/i.test(m['created-by'] || ''));
+        const t = (mt && mt.translation) || plain;
+        if (+j.responseStatus !== 200 || !t) throw Error('fail');
+        const d = document.createElement('textarea'); d.innerHTML = t; out.push(d.value.trim());
+      } finally { clearTimeout(k); }
+    }
+    return out.join(' ');
+  }
+  say(lang, text){
+    return new Promise(done => {
+      const u = this.utt = new SpeechSynthesisUtterance(text); u.lang = TAG[lang];
+      const v = speechSynthesis.getVoices().find(v => v.lang.replace('_', '-').startsWith(lang)); if (v) u.voice = v;
+      const t = setTimeout(done, 3000 + text.length * (lang === 'ko' ? 260 : 120));  // 종료 신호가 안 오는 기기 대비
+      u.onend = u.onerror = () => { clearTimeout(t); setTimeout(done, 200); };
+      speechSynthesis.speak(u);
+    });
+  }
+  fatal(msg){ this.stop(); showSetup(msg); }
+  stop(){
+    this.done = true; this.cancel();
+    if (this.wake) this.wake.release().catch(() => {});
+    document.removeEventListener('visibilitychange', this.onVis);
   }
 }
 
@@ -331,6 +472,7 @@ class App{
     const msg = /마이크/.test(r) ? r
       : /api key|credential|permission/i.test(r) ? 'API 키를 확인해 주세요. Google 응답: ' + r
       : /quota|exhausted|billing/i.test(r) ? '사용 한도에 걸렸습니다. Google 응답: ' + r
+      : /prepayment|credits/i.test(r) ? '이 Google 프로젝트의 선불 잔액이 없습니다. 위에서 무료 방식을 골라 주세요.'
       : '연결하지 못했습니다. ' + (r ? 'Google 응답: ' + r : '인터넷 연결과 API 키를 확인해 주세요. (코드 ' + e.code + ')');
     this.stop(); showSetup(msg);
   }
@@ -362,8 +504,28 @@ $('clear').onclick = () => { $('key').value = ''; store.set('talk.key', ''); key
 $('key').value = store.get('talk.key') || ''; keyInfo();
 { const m = store.get('talk.mode'); if (m === 'speaker' || m === 'split') document.querySelector(`[name=mode][value=${m}]`).checked = true; }
 
+const plan = () => document.querySelector('[name=plan]:checked').value;
+function showPlan(){ const live = plan() === 'live'; $('keyBox').hidden = $('modeBox').hidden = !live; $('freeNote').hidden = live; }
+document.querySelectorAll('[name=plan]').forEach(x => x.onchange = () => { store.set('talk.plan', plan()); $('err').hidden = true; showPlan(); });
+if (store.get('talk.plan') === 'live') document.querySelector('[value=live]').checked = true;
+showPlan();
+function openTalk(free, mode){
+  $('setup').hidden = true; $('talk').hidden = false;
+  for (const id of ['micKo', 'micEn', 'auto']) $(id).hidden = !free;
+  $('meter').hidden = free; $('ears').hidden = free || mode !== 'split';
+}
+$('micKo').onclick = () => app.tap('ko');
+$('micEn').onclick = () => app.tap('en');
+$('auto').onclick = () => { app.auto = !app.auto; showAuto(); };
+function showAuto(){ $('auto').textContent = app.auto ? '번갈아 켬' : '번갈아 끔'; $('auto').setAttribute('aria-pressed', app.auto); }
+
 $('setup').onsubmit = async e => {
   e.preventDefault();
+  if (plan() === 'free'){
+    $('err').hidden = true;
+    try { app = new Free(); app.start(); showAuto(); openTalk(true); } catch (x) { showSetup(x.message); }
+    return;
+  }
   const key = findKey($('key').value), mode = document.querySelector('[name=mode]:checked').value;
   if (!key) return showSetup('AQ. 로 시작하는 Gemini API 키를 넣어 주세요.');
   $('key').value = key; keyInfo();
@@ -373,7 +535,7 @@ $('setup').onsubmit = async e => {
   const a = app = new App();
   try {
     await a.start(key, mode);
-    if (!a.done){ $('setup').hidden = true; $('talk').hidden = false; $('ears').hidden = mode !== 'split'; }
+    if (!a.done) openTalk(false, mode);
   } catch (x) {
     a.stop();
     showSetup(x.name === 'NotAllowedError' ? '마이크 권한이 꺼져 있습니다. 브라우저의 사이트 설정에서 마이크를 허용해 주세요.'
@@ -386,7 +548,7 @@ $('stop').onclick = () => {
   if (app.cap.log.length && now() - armed > 3000){ armed = now(); $('stop').textContent = '한 번 더'; setTimeout(() => $('stop').textContent = '끝내기', 3000); return; }
   app.stop(); showSetup();
 };
-$('flip').onclick = () => $('sideEn').classList.toggle('flip');
+$('flip').onclick = () => $('panelEn').classList.toggle('flip');
 $('ears').onclick = () => app.player.beep();
 $('save').onclick = () => {
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([app.cap.text() || '기록이 없습니다.'], { type: 'text/plain' }));
