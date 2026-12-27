@@ -37,6 +37,9 @@ h1{font-size:34px;letter-spacing:-.03em;line-height:1.15}
 #setup p{line-height:1.6;color:var(--soft)}
 label.f{display:block;font-weight:650;margin-bottom:8px}
 #key{width:100%;height:50px;border:1.5px solid #a9b8b5;border-radius:10px;padding:0 14px;background:#fff;font-size:16px}
+.mask{-webkit-text-security:disc}
+.row{display:flex;align-items:center;gap:8px;margin-top:8px}
+#keyinfo{flex:1;font-size:14px;line-height:1.4;color:var(--soft)}
 #setup small{display:block;margin-top:8px;color:var(--soft);line-height:1.55;font-size:14px}
 fieldset{border:0;padding:0;display:grid;gap:10px}
 legend{font-weight:650;margin-bottom:10px}
@@ -54,7 +57,8 @@ legend{font-weight:650;margin-bottom:10px}
   <div><h1>바로통역</h1><p style="margin-top:10px">한국어와 영어로 그냥 말하면 됩니다. 말할 때마다 버튼을 누를 필요가 없습니다.</p></div>
   <div>
     <label class="f" for="key">Gemini API 키</label>
-    <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="여기에 붙여넣기">
+    <input id="key" type="text" class="mask" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="AQ. 로 시작하는 키 붙여넣기">
+    <div class="row"><span id="keyinfo" role="status"></span><button type="button" class="tool" id="show">보기</button><button type="button" class="tool" id="clear">지우기</button></div>
     <small>키는 이 휴대폰 브라우저에만 저장되고, Google에 연결할 때만 쓰입니다. 무료 등급에서는 대화 내용이 Google 제품 개선에 쓰일 수 있습니다.</small>
   </div>
   <fieldset><legend>소리를 어떻게 들을까요?</legend>
@@ -342,13 +346,27 @@ class App{
 
 let app = null;
 function showSetup(msg){ $('talk').hidden = true; $('setup').hidden = false; $('start').disabled = false; $('err').hidden = !msg; $('err').textContent = msg || ''; }
-$('key').value = store.get('talk.key') || '';
+// 붙여넣은 글에서 키만 골라낸다 (앞뒤 글자, 공백, 두 번 붙여넣기 대응)
+function findKey(t){
+  t = t.replace(/\s+/g, '');
+  const m = t.match(/AQ\.[\w-]{20,}?(?=AQ\.|AIza|[^\w-]|$)/) || t.match(/AIza[\w-]{35}/);
+  return m ? m[0] : '';
+}
+function keyInfo(){
+  const v = $('key').value.trim(), k = findKey(v);
+  $('keyinfo').textContent = !v ? '' : k ? `키를 찾았습니다 (${k.length}글자)` : 'API 키가 아닌 것 같습니다. 지우고 다시 붙여넣어 주세요.';
+}
+$('key').oninput = keyInfo;
+$('show').onclick = () => { $('show').textContent = $('key').classList.toggle('mask') ? '보기' : '가리기'; };
+$('clear').onclick = () => { $('key').value = ''; store.set('talk.key', ''); keyInfo(); $('key').focus(); };
+$('key').value = store.get('talk.key') || ''; keyInfo();
 { const m = store.get('talk.mode'); if (m === 'speaker' || m === 'split') document.querySelector(`[name=mode][value=${m}]`).checked = true; }
 
 $('setup').onsubmit = async e => {
   e.preventDefault();
-  const key = $('key').value.trim(), mode = document.querySelector('[name=mode]:checked').value;
-  if (!key) return showSetup('Gemini API 키를 먼저 넣어 주세요.');
+  const key = findKey($('key').value), mode = document.querySelector('[name=mode]:checked').value;
+  if (!key) return showSetup('AQ. 로 시작하는 Gemini API 키를 넣어 주세요.');
+  $('key').value = key; keyInfo();
   if (!navigator.mediaDevices) return showSetup('마이크는 https 주소에서만 쓸 수 있습니다. GitHub Pages에 올린 주소로 열어 주세요.');
   store.set('talk.key', key); store.set('talk.mode', mode);
   $('start').disabled = true; $('err').hidden = true; shape = 0;
