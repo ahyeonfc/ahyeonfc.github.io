@@ -63,7 +63,7 @@ legend{font-weight:650;margin-bottom:10px}
   <div><h1>바로통역</h1><p style="margin-top:10px">한국어와 영어로 마주 보고 대화하세요.</p></div>
   <fieldset><legend>어떤 방식으로 할까요?</legend>
     <label class="opt"><input type="radio" name="plan" value="free" checked><span><b>무료</b>말하는 도중에 번역 글자가 뜨고, 잠깐 멈추면 소리로 나옵니다. 한 사람씩 번갈아 말합니다.</span></label>
-    <label class="opt"><input type="radio" name="plan" value="live"><span><b>실시간 (유료)</b>말하는 도중에 소리까지 통역됩니다. 잔액이 있는 Gemini API 키가 필요합니다.</span></label>
+    <label class="opt"><input type="radio" name="plan" value="live"><span><b>실시간</b>말하는 도중에 소리까지 통역됩니다. Gemini API 키가 필요합니다. 결제가 연결되지 않은 프로젝트의 키는 무료입니다.</span></label>
   </fieldset>
   <p id="freeNote" style="font-size:14px">음성은 브라우저의 음성 인식(Google 등)으로 처리됩니다. 휴대폰 안에서 번역할 수 없으면 문장을 MyMemory 번역 서비스로 보내니, 비밀 이야기나 개인정보는 말하지 마세요.</p>
   <div id="keyBox" hidden>
@@ -489,7 +489,7 @@ class App{
     const msg = /마이크/.test(r) ? r
       : /api key|credential|permission/i.test(r) ? 'API 키를 확인해 주세요. Google 응답: ' + r
       : /quota|exhausted|billing/i.test(r) ? '사용 한도에 걸렸습니다. Google 응답: ' + r
-      : /prepayment|credits/i.test(r) ? '이 Google 프로젝트의 선불 잔액이 없습니다. 위에서 무료 방식을 골라 주세요.'
+      : /prepayment|credits/i.test(r) ? '이 키의 Google 프로젝트에 결제(선불)가 연결돼 있고 잔액이 없습니다. 프로젝트의 결제를 끄면 무료로 쓸 수 있습니다.'
       : '연결하지 못했습니다. ' + (r ? 'Google 응답: ' + r : '인터넷 연결과 API 키를 확인해 주세요. (코드 ' + e.code + ')');
     this.stop(); showSetup(msg);
   }
